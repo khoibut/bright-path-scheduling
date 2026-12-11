@@ -307,5 +307,13 @@ describe("Bright Path scheduling API & Durable Object", () => {
     );
     const fri = await getSchedule("2026-03-06");
     expect(fri.post_cutoff_changes).toHaveLength(0);
+
+    const emptyTimeRes = await exports.default.fetch("http://example.com/api/lessons/L019", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ start_time: "" }),
+    });
+    expect(emptyTimeRes.status).toBe(400);
+    expect(((await emptyTimeRes.json()) as { code: string }).code).toBe("INVALID_TIME");
   });
 });

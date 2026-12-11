@@ -17,6 +17,15 @@ class RpcFailError extends Error {
   }
 }
 
+interface ValidatedSlot {
+  date: string;
+  startMin: number;
+  durationMin: T.DurationMin;
+  student: string;
+  tutorId: string;
+  room: T.RoomId;
+}
+
 export class ScheduleDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -138,27 +147,21 @@ export class ScheduleDO extends DurableObject<Env> {
   ): Promise<T.RpcResult<{ lesson: T.BookingView; session: T.SessionView; post_cutoff_logged: boolean }>> {
     const now = this.getNow(nowOverride);
     return this.runTx(() => {
-      const date = (input.date ?? "").trim();
-      const startMin = rules.parseTimeToMinutes(input.start_time ?? "");
-      const durationMin = Number(input.duration_min);
-      const student = rules.normalizeStudentName(input.student ?? "");
-      const tutorId = (input.tutor_id ?? "").trim();
-      const room = (input.room ?? "").trim().toUpperCase();
+      const slot = this.parseAndValidateSlot({
+        date: (input.date ?? "").trim(),
+        startMin: rules.parseTimeToMinutes(input.start_time ?? ""),
+        durationMin: Number(input.duration_min),
+        student: rules.normalizeStudentName(input.student ?? ""),
+        tutorId: (input.tutor_id ?? "").trim(),
+        room: (input.room ?? "").trim().toUpperCase(),
+      });
       const isExamPair = Boolean(input.is_exam_pair);
       const note = (input.note ?? "").trim();
 
-      this.validateSlotInputs({ date, startMin, durationMin, student, tutorId, room });
+      this.assertNoStudentOverlap(slot.student, slot.date, slot.startMin, slot.durationMin);
 
-      // 1. Student cannot be in two overlapping active lessons at once
-      this.assertNoStudentOverlap(student, date, startMin!, durationMin);
-
-      // 2. Either join an existing matching exam-pair session or allocate a new session
       const sessionId = this.allocateSession({
-        date,
-        startMin: startMin!,
-        durationMin,
-        tutorId,
-        room: room as T.RoomId,
+        ...slot,
         isExamPair,
         excludeSessionId: null,
       });
@@ -169,28 +172,28 @@ export class ScheduleDO extends DurableObject<Env> {
          VALUES (?, ?, ?, 'booked', NULL, ?, ?, ?)`,
         lessonId,
         sessionId,
-        student,
+        slot.student,
         note,
         now,
         now
       );
 
       let postCutoffLogged = false;
-      if (rules.isAfterCutoff(now, date)) {
+      if (rules.isAfterCutoff(now, slot.date)) {
         postCutoffLogged = true;
         queries.insertChange(this.ctx.storage.sql, {
           lessonId,
-          affectedDate: date,
-          tutorId,
+          affectedDate: slot.date,
+          tutorId: slot.tutorId,
           changeType: "added",
           beforeJson: null,
           afterJson: queries.slotSnapshot({
-            date,
-            startTime: rules.formatMinutes(startMin!),
-            durationMin,
-            tutorId,
-            room,
-            student,
+            date: slot.date,
+            startTime: rules.formatMinutes(slot.startMin),
+            durationMin: slot.durationMin,
+            tutorId: slot.tutorId,
+            room: slot.room,
+            student: slot.student,
             isExamPair,
           }),
           reason: note || "Booked after 16:00 cut-off",
@@ -198,9 +201,7 @@ export class ScheduleDO extends DurableObject<Env> {
         });
       }
 
-      const session = queries.fetchSessionById(this.ctx.storage.sql, sessionId)!;
-      const lesson = session.bookings.find((b) => b.lesson_id === lessonId)!;
-      return { lesson, session, post_cutoff_logged: postCutoffLogged };
+      return { ...this.loadBookingResult(sessionId, lessonId), post_cutoff_logged: postCutoffLogged };
     });
   }
 
@@ -211,50 +212,34 @@ export class ScheduleDO extends DurableObject<Env> {
   ): Promise<T.RpcResult<{ lesson: T.BookingView; session: T.SessionView; post_cutoff_logged: boolean }>> {
     const now = this.getNow(nowOverride);
     return this.runTx(() => {
-      const existing = queries.fetchBookingAndSession(this.ctx.storage.sql, lessonId);
-      if (!existing) {
-        throw new RpcFailError(404, "LESSON_NOT_FOUND", `Lesson "${lessonId}" not found.`);
-      }
-      if (existing.booking.status !== "booked") {
-        throw new RpcFailError(
-          409,
-          "INVALID_STATUS_TRANSITION",
-          `Only booked lessons can be moved (current status: ${existing.booking.status}).`
-        );
-      }
+      const { booking, session: oldS } = this.requireBookedLesson(lessonId, "move");
 
-      const oldS = existing.session;
-      const date = (input.date ?? oldS.date).trim();
-      const startMin = input.start_time
-        ? rules.parseTimeToMinutes(input.start_time)
-        : oldS.start_min;
-      const durationMin =
-        input.duration_min !== undefined ? Number(input.duration_min) : oldS.duration_min;
-      const tutorId = (input.tutor_id ?? oldS.tutor_id).trim();
-      const room = (input.room ?? oldS.room).trim().toUpperCase();
+      const slot = this.parseAndValidateSlot({
+        date: (input.date ?? oldS.date).trim(),
+        startMin:
+          input.start_time !== undefined
+            ? rules.parseTimeToMinutes(input.start_time)
+            : oldS.start_min,
+        durationMin:
+          input.duration_min !== undefined ? Number(input.duration_min) : oldS.duration_min,
+        student: booking.student,
+        tutorId: (input.tutor_id ?? oldS.tutor_id).trim(),
+        room: (input.room ?? oldS.room).trim().toUpperCase(),
+      });
       const isExamPair =
         input.is_exam_pair !== undefined ? Boolean(input.is_exam_pair) : Boolean(oldS.is_exam_pair);
-      const note = input.note !== undefined ? input.note.trim() : existing.booking.note;
-
-      this.validateSlotInputs({
-        date,
-        startMin,
-        durationMin,
-        student: existing.booking.student,
-        tutorId,
-        room,
-      });
+      const note = input.note !== undefined ? input.note.trim() : booking.note;
 
       const slotUnchanged =
-        date === oldS.date &&
-        startMin === oldS.start_min &&
-        durationMin === oldS.duration_min &&
-        tutorId === oldS.tutor_id &&
-        room === oldS.room &&
+        slot.date === oldS.date &&
+        slot.startMin === oldS.start_min &&
+        slot.durationMin === oldS.duration_min &&
+        slot.tutorId === oldS.tutor_id &&
+        slot.room === oldS.room &&
         isExamPair === Boolean(oldS.is_exam_pair);
 
       if (slotUnchanged) {
-        if (note !== existing.booking.note) {
+        if (note !== booking.note) {
           this.ctx.storage.sql.exec(
             "UPDATE bookings SET note = ?, updated_at = ? WHERE lesson_id = ?",
             note,
@@ -262,31 +247,21 @@ export class ScheduleDO extends DurableObject<Env> {
             lessonId
           );
         }
-        const session = queries.fetchSessionById(this.ctx.storage.sql, oldS.session_id)!;
-        const lesson = session.bookings.find((b) => b.lesson_id === lessonId)!;
-        return { lesson, session, post_cutoff_logged: false };
+        return {
+          ...this.loadBookingResult(oldS.session_id, lessonId),
+          post_cutoff_logged: false,
+        };
       }
 
-      this.assertNoStudentOverlap(
-        existing.booking.student,
-        date,
-        startMin!,
-        durationMin,
-        lessonId
-      );
+      this.assertNoStudentOverlap(slot.student, slot.date, slot.startMin, slot.durationMin, lessonId);
 
       const activeInOld = queries.countActiveBookings(this.ctx.storage.sql, oldS.session_id);
       const oldSessionWillBeEmpty = activeInOld <= 1;
-      const excludeSessionId = oldSessionWillBeEmpty ? oldS.session_id : null;
 
       const newSessionId = this.allocateSession({
-        date,
-        startMin: startMin!,
-        durationMin,
-        tutorId,
-        room: room as T.RoomId,
+        ...slot,
         isExamPair,
-        excludeSessionId,
+        excludeSessionId: oldSessionWillBeEmpty ? oldS.session_id : null,
         excludeExamMatchSessionId: oldS.session_id,
       });
 
@@ -311,15 +286,15 @@ export class ScheduleDO extends DurableObject<Env> {
         durationMin: oldS.duration_min,
         tutorId: oldS.tutor_id,
         room: oldS.room,
-        student: existing.booking.student,
+        student: booking.student,
       });
       const afterJson = queries.slotSnapshot({
-        date,
-        startTime: rules.formatMinutes(startMin!),
-        durationMin,
-        tutorId,
-        room,
-        student: existing.booking.student,
+        date: slot.date,
+        startTime: rules.formatMinutes(slot.startMin),
+        durationMin: slot.durationMin,
+        tutorId: slot.tutorId,
+        room: slot.room,
+        student: booking.student,
       });
 
       let postCutoffLogged = false;
@@ -337,14 +312,14 @@ export class ScheduleDO extends DurableObject<Env> {
         });
       }
       if (
-        (date !== oldS.date || tutorId !== oldS.tutor_id) &&
-        rules.isAfterCutoff(now, date)
+        (slot.date !== oldS.date || slot.tutorId !== oldS.tutor_id) &&
+        rules.isAfterCutoff(now, slot.date)
       ) {
         postCutoffLogged = true;
         queries.insertChange(this.ctx.storage.sql, {
           lessonId,
-          affectedDate: date,
-          tutorId,
+          affectedDate: slot.date,
+          tutorId: slot.tutorId,
           changeType: "moved",
           beforeJson,
           afterJson,
@@ -353,9 +328,10 @@ export class ScheduleDO extends DurableObject<Env> {
         });
       }
 
-      const session = queries.fetchSessionById(this.ctx.storage.sql, newSessionId)!;
-      const lesson = session.bookings.find((b) => b.lesson_id === lessonId)!;
-      return { lesson, session, post_cutoff_logged: postCutoffLogged };
+      return {
+        ...this.loadBookingResult(newSessionId, lessonId),
+        post_cutoff_logged: postCutoffLogged,
+      };
     });
   }
 
@@ -366,24 +342,9 @@ export class ScheduleDO extends DurableObject<Env> {
   ): Promise<T.RpcResult<{ lesson: T.BookingView; session_freed: boolean; post_cutoff_logged: boolean }>> {
     const now = this.getNow(nowOverride);
     return this.runTx(() => {
-      const existing = queries.fetchBookingAndSession(this.ctx.storage.sql, lessonId);
-      if (!existing) {
-        throw new RpcFailError(404, "LESSON_NOT_FOUND", `Lesson "${lessonId}" not found.`);
-      }
-      if (existing.booking.status !== "booked") {
-        throw new RpcFailError(
-          409,
-          "INVALID_STATUS_TRANSITION",
-          `Cannot cancel lesson in status "${existing.booking.status}".`
-        );
-      }
-
+      const { booking, session } = this.requireBookedLesson(lessonId, "cancel");
       const reason = (input.reason ?? "").trim();
-      const nextNote = reason
-        ? existing.booking.note
-          ? `${existing.booking.note}; ${reason}`
-          : reason
-        : existing.booking.note;
+      const nextNote = this.appendNote(booking.note, reason);
 
       this.ctx.storage.sql.exec(
         `UPDATE bookings
@@ -395,34 +356,29 @@ export class ScheduleDO extends DurableObject<Env> {
         lessonId
       );
 
-      const remaining = queries.countActiveBookings(
-        this.ctx.storage.sql,
-        existing.session.session_id
-      );
-
-      const sessionFreed = remaining === 0;
+      const sessionFreed = queries.countActiveBookings(this.ctx.storage.sql, session.session_id) === 0;
       if (sessionFreed) {
         this.ctx.storage.sql.exec(
           "UPDATE sessions SET is_active = 0 WHERE session_id = ?",
-          existing.session.session_id
+          session.session_id
         );
       }
 
       let postCutoffLogged = false;
-      if (rules.isAfterCutoff(now, existing.session.date)) {
+      if (rules.isAfterCutoff(now, session.date)) {
         postCutoffLogged = true;
         queries.insertChange(this.ctx.storage.sql, {
           lessonId,
-          affectedDate: existing.session.date,
-          tutorId: existing.session.tutor_id,
+          affectedDate: session.date,
+          tutorId: session.tutor_id,
           changeType: "cancelled",
           beforeJson: queries.slotSnapshot({
-            date: existing.session.date,
-            startTime: rules.formatMinutes(existing.session.start_min),
-            durationMin: existing.session.duration_min,
-            tutorId: existing.session.tutor_id,
-            room: existing.session.room,
-            student: existing.booking.student,
+            date: session.date,
+            startTime: rules.formatMinutes(session.start_min),
+            durationMin: session.duration_min,
+            tutorId: session.tutor_id,
+            room: session.room,
+            student: booking.student,
             status: "booked",
           }),
           afterJson: JSON.stringify({
@@ -435,8 +391,7 @@ export class ScheduleDO extends DurableObject<Env> {
         });
       }
 
-      const updated = queries.fetchSessionById(this.ctx.storage.sql, existing.session.session_id)!;
-      const lesson = updated.bookings.find((b) => b.lesson_id === lessonId)!;
+      const { lesson } = this.loadBookingResult(session.session_id, lessonId);
       return { lesson, session_freed: sessionFreed, post_cutoff_logged: postCutoffLogged };
     });
   }
@@ -448,24 +403,9 @@ export class ScheduleDO extends DurableObject<Env> {
   ): Promise<T.RpcResult<{ lesson: T.BookingView; session_freed: false; post_cutoff_logged: boolean }>> {
     const now = this.getNow(nowOverride);
     return this.runTx(() => {
-      const existing = queries.fetchBookingAndSession(this.ctx.storage.sql, lessonId);
-      if (!existing) {
-        throw new RpcFailError(404, "LESSON_NOT_FOUND", `Lesson "${lessonId}" not found.`);
-      }
-      if (existing.booking.status !== "booked") {
-        throw new RpcFailError(
-          409,
-          "INVALID_STATUS_TRANSITION",
-          `Cannot mark no_show from status "${existing.booking.status}".`
-        );
-      }
-
+      const { booking, session } = this.requireBookedLesson(lessonId, "mark no_show");
       const reason = (input.note ?? "").trim();
-      const nextNote = reason
-        ? existing.booking.note
-          ? `${existing.booking.note}; ${reason}`
-          : reason
-        : existing.booking.note;
+      const nextNote = this.appendNote(booking.note, reason);
 
       // No-show keeps sessions.is_active = 1 (frees neither room nor tutor slot)
       this.ctx.storage.sql.exec(
@@ -476,34 +416,62 @@ export class ScheduleDO extends DurableObject<Env> {
       );
 
       let postCutoffLogged = false;
-      if (rules.isAfterCutoff(now, existing.session.date)) {
+      if (rules.isAfterCutoff(now, session.date)) {
         postCutoffLogged = true;
         queries.insertChange(this.ctx.storage.sql, {
           lessonId,
-          affectedDate: existing.session.date,
-          tutorId: existing.session.tutor_id,
+          affectedDate: session.date,
+          tutorId: session.tutor_id,
           changeType: "no_show",
-          beforeJson: JSON.stringify({ status: "booked", student: existing.booking.student }),
+          beforeJson: JSON.stringify({ status: "booked", student: booking.student }),
           afterJson: JSON.stringify({ status: "no_show", session_freed: false }),
           reason: reason || "Marked no-show",
           changedAt: now,
         });
       }
 
-      const updated = queries.fetchSessionById(this.ctx.storage.sql, existing.session.session_id)!;
-      const lesson = updated.bookings.find((b) => b.lesson_id === lessonId)!;
+      const { lesson } = this.loadBookingResult(session.session_id, lessonId);
       return { lesson, session_freed: false, post_cutoff_logged: postCutoffLogged };
     });
   }
 
-  private validateSlotInputs(params: {
+  private requireBookedLesson(lessonId: string, actionVerb: string) {
+    const existing = queries.fetchBookingAndSession(this.ctx.storage.sql, lessonId);
+    if (!existing) {
+      throw new RpcFailError(404, "LESSON_NOT_FOUND", `Lesson "${lessonId}" not found.`);
+    }
+    if (existing.booking.status !== "booked") {
+      throw new RpcFailError(
+        409,
+        "INVALID_STATUS_TRANSITION",
+        `Cannot ${actionVerb} lesson in status "${existing.booking.status}".`
+      );
+    }
+    return existing;
+  }
+
+  private appendNote(current: string, addition: string): string {
+    if (!addition) return current;
+    return current ? `${current}; ${addition}` : addition;
+  }
+
+  private loadBookingResult(
+    sessionId: string,
+    lessonId: string
+  ): { lesson: T.BookingView; session: T.SessionView } {
+    const session = queries.fetchSessionById(this.ctx.storage.sql, sessionId)!;
+    const lesson = session.bookings.find((b) => b.lesson_id === lessonId)!;
+    return { lesson, session };
+  }
+
+  private parseAndValidateSlot(params: {
     date: string;
     startMin: number | null;
     durationMin: number;
     student: string;
     tutorId: string;
     room: string;
-  }): void {
+  }): ValidatedSlot {
     const { date, startMin, durationMin, student, tutorId, room } = params;
     if (!rules.isValidDate(date)) {
       throw new RpcFailError(400, "INVALID_DATE", `Invalid date "${date}". Expected YYYY-MM-DD.`);
@@ -540,6 +508,7 @@ export class ScheduleDO extends DurableObject<Env> {
     if (!tutor) {
       throw new RpcFailError(404, "TUTOR_NOT_FOUND", `Tutor "${tutorId}" does not exist.`);
     }
+    return { date, startMin, durationMin, student, tutorId, room };
   }
 
   private assertNoStudentOverlap(
