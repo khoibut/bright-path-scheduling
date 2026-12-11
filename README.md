@@ -59,6 +59,31 @@ npm test
 npm run typecheck
 ```
 
+## Project Structure
+
+- `src/index.ts` — Hono HTTP routes and structured error handler
+- `src/schedule-do.ts` — `ScheduleDO` SQLite Durable Object (`transactionSync()` writes)
+- `src/queries.ts` — SQLite read queries, row mappers, and audit snapshots
+- `src/seed.ts` & `src/seed-data.ts` — CSV seed loader and bundled export data
+- `src/rules.ts` & `src/schema.ts` — Pure scheduling rules, 16:00 cut-off math, and SQLite DDL
+- `src/view.tsx`, `public/app.js`, `public/styles.css` — Thin Owner/Tutor HTML view + static assets
+- `scripts/seed.mjs` — Zero-dependency CLI seeder
+- `test/` — Unit and `workerd` Durable Object integration tests
+
+## API Endpoints
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /` | Owner/Front-desk daily view (`/?tutor=T1` for read-only tutor view) |
+| `GET /api/schedule?date=YYYY-MM-DD&tutor_id=T1` | Daily schedule, tutor loads, post-16:00 changes, and legacy conflicts |
+| `POST /api/lessons` | Create a 1-to-1 or `is_exam_pair` booking (conflict-checked) |
+| `PATCH /api/lessons/:lessonId` | Move/reschedule a `booked` lesson (logs post-16:00 change) |
+| `POST /api/lessons/:lessonId/cancel` | Cancel a booking, free slot/room if empty, and log post-16:00 change |
+| `POST /api/lessons/:lessonId/no-show` | Mark `no_show` (keeps room and tutor slot held) |
+| `POST /api/seed` | Reload DB from [tutors.csv](./tutors.csv) and [lessons_export.csv](./lessons_export.csv) |
+
+*(Note: `DELETE /api/lessons/:lessonId` is intentionally omitted so post-16:00 schedule changes are never silently erased.)*
+
 ## Observed Output
 
 ### 1. `npm run seed`
@@ -107,9 +132,10 @@ Observed response (`HTTP 200`):
 {"lesson":{"lesson_id":"L018","session_id":"S-L018","student":"Vu Ha My","status":"cancelled","cancelled_at":"2026-03-05T17:00:00+07:00","note":"family cancelled evening before","created_at":"2026-03-06T00:00:00+07:00","updated_at":"2026-03-05T17:00:00+07:00"},"session_freed":true,"post_cutoff_logged":true}
 ```
 
-## Deploy to Cloudflare Workers (Optional)
+## Deploy to Cloudflare Workers
 
 ```bash
 npx wrangler login
 npm run deploy
+BASE_URL=https://bright-path-scheduling.khoibut09.workers.dev npm run seed
 ```
