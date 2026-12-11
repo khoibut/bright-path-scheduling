@@ -48,3 +48,13 @@
 - **4-hour late cancellation rule vs. tutor-initiated cancellations (`L017`):**
   - *Conflict:* The rule only defines late cancellation fees when *a family* cancels inside 4 hours, yet `L017` was cancelled 80 minutes before start due to `tutor sick`.
   - *Chosen reading:* Any `cancelled` lesson frees the room and slot regardless of who cancelled; billing rules for family vs. tutor fault are kept out of scheduling enforcement.
+
+---
+
+### Assumptions Invented
+
+- **Rooms & tutors:** The centre has 6 rooms and 12 tutors per the brief, though the sample export only includes 3 tutors (`T1`–`T3` in `tutors.csv`) and 3 rooms (`R1`–`R3` in `lessons_export.csv`). We assume the remaining rooms follow the same naming (`R4`–`R6`) and treat the 6-room set as valid.
+- **Student identity:** Without a `student_id` column in the export, students are matched by exact normalized name string.
+- **Operating hours & intervals:** "Mid-morning to mid-evening" covers `08:00–22:00` (accommodating `09:00` starts and `L027` ending at `21:30`). Lesson intervals are half-open `[start, end)`, so back-to-back bookings (`10:30–11:30` and `11:30–12:30`) do not conflict.
+- **Load cap counting:** The 6-per-day tutor limit counts active/held teaching sessions (`booked` and `no_show`), excludes `cancelled` lessons (since cancelling frees the slot), and counts an exam pair as **1 teaching session** toward the daily cap.
+- **Seed import vs. write validation:** Historical export rows that violate rules are imported and surfaced as detected conflicts rather than rejected at boot; validation applies to all new creates/updates.
