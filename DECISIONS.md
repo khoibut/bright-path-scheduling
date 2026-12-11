@@ -93,3 +93,62 @@
 - **No billing or payroll:** We track `status` and `cancelled_at` for room/slot availability, not 4-hour late fees, tutor-sick exemptions (`L017`), or half-price exam-pair invoices.
 - **No authentication or role permissions:** Tutor view (`/?tutor=T1`) is read-only by convention rather than login-protected.
 - **Single-day view only:** No recurring booking series or multi-week calendar grid.
+
+
+---
+
+## 3. Design and Build
+
+### Pinned Date / Clock
+
+- **Pinned "now":** `2026-03-05T17:00:00+07:00` (Thursday, 17:00 Da Nang time — inside the `2026-03-03` to `2026-03-10` export week).
+- **Why this timestamp:**
+  - **Today (`2026-03-05`)** immediately displays active lessons, a `no_show` (`L015`), and a post-cut-off cancellation (`L017`).
+  - **Tomorrow (`2026-03-06`)** is already past its `16:00` cut-off (so live edits/cancellations for Friday immediately trigger post-cut-off change logging) and surfaces `T1`'s legacy 7-lesson overload.
+  - **Saturday (`2026-03-07`)** is still before its cut-off, letting reviewers contrast pre-cut-off vs. post-cut-off writes.
+
+### Data Model (SQLite inside a Single-Centre Durable Object)
+
+Four tables inside one SQLite-backed Cloudflare Durable Object (`ScheduleDO`, routed via `getByName("bright-path")`):
+
+1. **`tutors`** — `tutor_id` (PK), `tutor_name`, `subject`, `phone`.
+2. **`sessions`** — Represents one teaching slot occupied by one tutor in one room:
+   - `session_id` (PK), `date` (`YYYY-MM-DD`), `start_min` (minutes since midnight), `duration_min` (`60` or `90`), `tutor_id` (FK -> `tutors`), `room` (`R1`–`R6`), `is_exam_pair` (`0`/`1`), `is_active` (`0`/`1`, stays `1` while any booking in the session is `booked` or `no_show`, drops to `0` when all bookings are `cancelled`), `is_legacy_seed` (`0`/`1`).
+   - Separating `sessions` from `bookings` cleanly models Mai's two-student exam pairs (`L009`/`L010` share one `session_id` with `is_exam_pair = 1`) and naturally counts an exam pair as **1 teaching session** toward the 6/day tutor cap.
+3. **`bookings`** — Represents one student's booking (preserving `lesson_id` `L001`–`L034` from the export):
+   - `lesson_id` (PK), `session_id` (FK -> `sessions`), `student`, `status` (`booked` | `cancelled` | `no_show`), `cancelled_at` (ISO-8601 `+07:00`, nullable), `note`, `created_at`, `updated_at`.
+4. **`schedule_changes`** — Append-only audit log for post-16:00 cut-off mutations:
+   - `change_id` (PK), `lesson_id` (FK -> `bookings`), `affected_date`, `tutor_id` (FK -> `tutors`), `change_type` (`added` | `moved` | `cancelled` | `no_show`), `before_json`, `after_json`, `reason`, `changed_at`.
+
+### Representing a Booking Cancelled or Moved After the Tutor Was Told
+
+- **Never hard-delete rows.**
+- **Cut-off calculation:** For any lesson on `date`, the cut-off is `(date - 1 day) at 16:00+07:00`. Any mutation occurring after that timestamp (including seed cancellations like `L005` at `08:15` and `L017` at `14:40`) writes an immutable row to `schedule_changes` inside the same SQLite transaction.
+- **Cancelled after cut-off:** `bookings.status` becomes `'cancelled'` with `cancelled_at = now`. If no other active student remains in the session (for exam pairs), `sessions.is_active` becomes `0` so the room and tutor slot are immediately freed. A `cancelled` row in `schedule_changes` preserves the exact slot the tutor had been told about.
+- **Moved after cut-off:** The booking is detached from its old session (setting the old session `is_active = 0` if empty) and attached to a new validated session. A `moved` row with `before_json` -> `after_json` is recorded against the **original `affected_date` and `tutor_id`** (and also against the destination date/tutor if different and past cut-off), so a moved lesson never silently disappears from what the tutor already saw.
+
+### Rules Enforced in the Database vs. in Code (and Why)
+
+| Rule | Where Enforced | Why |
+|---|---|---|
+| Valid tutor/session/lesson references | **Database** (`FOREIGN KEY`) | Structural integrity cannot be bypassed by any code path. |
+| Valid duration (`60`/`90`), rooms (`R1`–`R6`), operating hours (`08:00–22:00`), status enum, `cancelled_at` set iff `status = 'cancelled'` | **Database** (`CHECK`) | Single-row invariants belong in the schema so bad state is impossible. |
+| Closed on Mondays (`strftime('%w', date) != '1'`) | **Database** (`CHECK (is_legacy_seed = 1 OR strftime('%w', date) != '1')`) | Hard-blocks all new Monday writes while still allowing legacy row `L032` to load visibly from the CSV seed. |
+| Exact-start slot uniqueness & no duplicate student in same session | **Database** (partial `UNIQUE` indexes on active non-legacy rows) | Fast DB safety net against exact duplicate inserts. |
+| Variable-duration overlap (`[start, end)`) for student, tutor, and room (respecting exam pairs) | **Code** (inside `ctx.storage.transactionSync()`) | SQLite lacks Postgres `EXCLUDE USING gist` range constraints; checking half-open overlaps inside a serialized `transactionSync()` prevents race conditions while keeping exam-pair logic readable. |
+| Max 6 active sessions per tutor per day & exam-pair max 2 students | **Code** (inside `ctx.storage.transactionSync()`) | SQLite `CHECK` constraints cannot run cross-row `COUNT(*)` aggregates; running inside `transactionSync()` guarantees atomic enforcement. |
+| 16:00 cut-off detection & legacy conflict scanning | **Code** (`src/rules.ts`) | Depends on pinned/current clock (`+07:00`) and produces structured human-readable conflict reports. |
+
+### API Shape
+
+- `GET /api/schedule?date=YYYY-MM-DD&tutor_id=T1` — Returns the day's schedule (`date`, `now`, `cutoff_at`, `is_post_cutoff`, `tutors` with daily load `x/6`, `sessions` with nested student bookings, `post_cutoff_changes`, and `legacy_conflicts`). Defaults `date` to pinned today (`2026-03-05`).
+- `POST /api/lessons` — Books a new 1-to-1 lesson (or joins/creates a 2-student exam pair with `is_exam_pair: true`). Returns `201` on success or `400`/`409` with structured violation code and explanation.
+- `PATCH /api/lessons/:lessonId` — Moves/reschedules a `booked` lesson (`date`, `start_time`, `duration_min`, `tutor_id`, `room`, `is_exam_pair`, `note`), re-checking all rules and recording a `moved` entry if past cut-off.
+- `POST /api/lessons/:lessonId/cancel` — Cancels a `booked` lesson (`{ reason? }`), freeing the room/slot (when no exam-pair partner remains) and logging a `cancelled` entry if past cut-off.
+- `POST /api/lessons/:lessonId/no-show` — Marks a `booked` lesson as `no_show` (keeps room and tutor slot occupied) and logs a `no_show` entry if past cut-off.
+- `GET /` — Thin server-rendered HTML view (`hono/jsx`) calling the same schedule store: Owner/Front-desk daily view with Book/Move/Cancel/No-Show controls (`/`), and read-only Tutor daily view (`/?tutor=T1`).
+
+### One Endpoint Rejected — and Why
+
+- **Rejected:** `DELETE /api/lessons/:lessonId`
+- **Why:** Hard-deleting a booking would silently erase what a tutor was already told after the 16:00 cut-off—recreating the exact failure mode Bright Path is trying to eliminate. All cancellations must go through `POST /api/lessons/:lessonId/cancel` so the booking remains in history, frees its slot cleanly, and surfaces in `post_cutoff_changes`.
