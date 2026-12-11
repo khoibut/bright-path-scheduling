@@ -316,4 +316,45 @@ describe("Bright Path scheduling API & Durable Object", () => {
     expect(emptyTimeRes.status).toBe(400);
     expect(((await emptyTimeRes.json()) as { code: string }).code).toBe("INVALID_TIME");
   });
+
+  it("marks a booked lesson as no_show via API, keeps slot blocked, logs post-cut-off change, and blocks further transitions", async () => {
+    const res = await exports.default.fetch("http://example.com/api/lessons/L020/no-show", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ note: "student did not arrive" }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      lesson: { status: string };
+      session_freed: boolean;
+      post_cutoff_logged: boolean;
+    };
+    expect(body.lesson.status).toBe("no_show");
+    expect(body.session_freed).toBe(false);
+    expect(body.post_cutoff_logged).toBe(true);
+
+    const fri = await getSchedule("2026-03-06");
+    expect(fri.post_cutoff_changes.some((c) => c.lesson_id === "L020" && c.change_type === "no_show")).toBe(true);
+
+    const rebookRes = await exports.default.fetch("http://example.com/api/lessons", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        date: "2026-03-06",
+        start_time: "10:30",
+        duration_min: 60,
+        student: "Vu Ha My",
+        tutor_id: "T2",
+        room: "R3",
+      }),
+    });
+    expect(rebookRes.status).toBe(409);
+    expect(((await rebookRes.json()) as { code: string }).code).toBe("ROOM_CONFLICT");
+
+    const cancelAfterRes = await exports.default.fetch("http://example.com/api/lessons/L020/cancel", {
+      method: "POST",
+    });
+    expect(cancelAfterRes.status).toBe(409);
+    expect(((await cancelAfterRes.json()) as { code: string }).code).toBe("INVALID_STATUS_TRANSITION");
+  });
 });
