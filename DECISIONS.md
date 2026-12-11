@@ -26,3 +26,25 @@
 
 6. **What are exact operating hours for "mid-morning to mid-evening", and is any turnaround buffer needed between lessons?**
    - **Changes the build:** Sets time-of-day validation bounds (the export includes `09:00` starts and `20:30–21:30` finishes) and whether back-to-back lessons with zero gap are valid.
+
+---
+
+### Where the Brief Contradicts Itself (and Chosen Reading)
+
+- **1-to-1 lessons & 1 lesson per room vs. exam pairs (`L009`/`L010`):**
+  - *Conflict:* The brief states lessons are one-to-one and a room holds one lesson at a time, yet Mai runs two-student exam pairs most weeks (`L009` & `L010` share `T1`, `R1`, `2026-03-04 11:00`, `90 min`, note `exam pair - half price`).
+  - *Chosen reading:* One room holds **one teaching session** at a time (normally 1 student, optionally 2 if marked as an exam pair). Treating every row as a strict 1-student room lock would break a real weekly practice.
+
+- **16:00 cut-off vs. 07:00 morning routine:**
+  - *Conflict:* Tomorrow's schedule is supposedly final at 16:00 today, yet Mai opens the sheet at 07:00 the next morning to tell tutors their day—missing nighttime cancellations.
+  - *Chosen reading:* **16:00 the day prior** is the intended cut-off; any booking, move, or cancellation occurring after 16:00 the day before must be preserved and surfaced as an explicit change rather than silently overwriting the schedule. Note that this is separate from the 4-hour billing window (e.g., `L005` on `2026-03-03 14:00`, cancelled at `08:15`, is free under the 4-hour rule at 5h 45m prior, yet still a post-cut-off change under the 16:00 day-before rule).
+
+- **Stated operating rules vs. `lessons_export.csv`:**
+  - *Closed Monday vs. `L032`:* Closed Monday for cleaning, yet `L032` ran Monday `2026-03-09` (*"moved from Sunday at the family's request"*).
+  - *Max 6/day vs. `2026-03-06`:* `T1` has 7 bookings on Friday (`L018, L021, L022, L024, L025, L026, L027`).
+  - *Double-bookings:* Student `Le Minh Chau` is double-booked on `2026-03-04 09:00` (`L007`/`L008`); Tutor `T1` is booked in `R1` and `R2` simultaneously on `2026-03-10 09:00` (`L033`/`L034`).
+  - *Chosen reading:* Student/tutor/room double-bookings, Monday bookings, and >6 tutor lessons/day are rule violations the system must prevent on **new** writes, while existing violations in the seed export are loaded visibly (flagged rather than silently dropped).
+
+- **4-hour late cancellation rule vs. tutor-initiated cancellations (`L017`):**
+  - *Conflict:* The rule only defines late cancellation fees when *a family* cancels inside 4 hours, yet `L017` was cancelled 80 minutes before start due to `tutor sick`.
+  - *Chosen reading:* Any `cancelled` lesson frees the room and slot regardless of who cancelled; billing rules for family vs. tutor fault are kept out of scheduling enforcement.
