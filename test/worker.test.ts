@@ -52,14 +52,23 @@ describe("Bright Path scheduling API & Durable Object", () => {
     const ownerHtmlRes = await exports.default.fetch("http://example.com/");
     expect(ownerHtmlRes.status).toBe(200);
     const ownerHtml = await ownerHtmlRes.text();
-    expect(ownerHtml).toContain("Bright Path — 2026-03-05");
+    expect(ownerHtml).toContain("Bright Path — Thu 5 Mar");
+    expect(ownerHtml).toContain("Room 3");
+    expect(ownerHtml).toContain("No-show");
     expect(ownerHtml).toContain("New Booking:");
+    expect(ownerHtml).not.toContain("(L013)");
 
     const tutorHtmlRes = await exports.default.fetch("http://example.com/?date=2026-03-05&tutor=T3");
     expect(tutorHtmlRes.status).toBe(200);
     const tutorHtml = await tutorHtmlRes.text();
-    expect(tutorHtml).toContain("Le Thu (T3)");
+    expect(tutorHtml).toContain("Bright Path — Thu 5 Mar · Le Thu");
     expect(tutorHtml).not.toContain("New Booking:");
+
+    const wedHtmlRes = await exports.default.fetch("http://example.com/?date=2026-03-04");
+    expect(wedHtmlRes.status).toBe(200);
+    const wedHtml = await wedHtmlRes.text();
+    expect(wedHtml).toContain("Double-booked student:");
+    expect(wedHtml).not.toContain("STUDENT_DOUBLE_BOOKED");
   });
 
   it("blocks student double-booking, tutor double-booking, room conflict, closed Mondays, and >6 tutor sessions/day", async () => {
