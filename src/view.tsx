@@ -68,28 +68,29 @@ document.getElementById('book-form')?.addEventListener('submit', (e) => {
   });
 });
 
-function cancelLesson(id) {
-  const reason = window.prompt('Cancellation reason (optional):', 'family cancelled');
-  if (reason === null) return;
-  apiCall('/api/lessons/' + id + '/cancel', 'POST', { reason });
-}
-
-function noShowLesson(id) {
-  if (!window.confirm('Mark ' + id + ' as no-show? (Room & slot stay blocked)')) return;
-  apiCall('/api/lessons/' + id + '/no-show', 'POST', {});
-}
-
-function moveLesson(id, curDate, curTime, curTutor, curRoom) {
-  const date = window.prompt('New date (YYYY-MM-DD):', curDate);
-  if (date === null) return;
-  const start_time = window.prompt('New start time (HH:MM):', curTime);
-  if (start_time === null) return;
-  const tutor_id = window.prompt('Tutor ID (T1-T3):', curTutor);
-  if (tutor_id === null) return;
-  const room = window.prompt('Room (R1-R6):', curRoom);
-  if (room === null) return;
-  apiCall('/api/lessons/' + id, 'PATCH', { date, start_time, tutor_id, room });
-}
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-action]');
+  if (!btn) return;
+  const { action, id, date: curDate, time: curTime, tutor: curTutor, room: curRoom } = btn.dataset;
+  if (action === 'cancel') {
+    const reason = window.prompt('Cancellation reason (optional):', 'family cancelled');
+    if (reason === null) return;
+    apiCall('/api/lessons/' + id + '/cancel', 'POST', { reason });
+  } else if (action === 'no-show') {
+    if (!window.confirm('Mark ' + id + ' as no-show? (Room & slot stay blocked)')) return;
+    apiCall('/api/lessons/' + id + '/no-show', 'POST', {});
+  } else if (action === 'move') {
+    const date = window.prompt('New date (YYYY-MM-DD):', curDate);
+    if (date === null) return;
+    const start_time = window.prompt('New start time (HH:MM):', curTime);
+    if (start_time === null) return;
+    const tutor_id = window.prompt('Tutor ID (T1-T3):', curTutor);
+    if (tutor_id === null) return;
+    const room = window.prompt('Room (R1-R6):', curRoom);
+    if (room === null) return;
+    apiCall('/api/lessons/' + id, 'PATCH', { date, start_time, tutor_id, room });
+  }
+});
 `;
 
 export function SchedulePage({ schedule }: { schedule: DayScheduleResponse }) {
@@ -252,14 +253,19 @@ export function SchedulePage({ schedule }: { schedule: DayScheduleResponse }) {
                           <>
                             <button
                               type="button"
-                              onclick={`moveLesson('${b.lesson_id}','${s.date}','${s.start_time}','${s.tutor_id}','${s.room}')`}
+                              data-action="move"
+                              data-id={b.lesson_id}
+                              data-date={s.date}
+                              data-time={s.start_time}
+                              data-tutor={s.tutor_id}
+                              data-room={s.room}
                             >
                               Move
                             </button>
-                            <button type="button" onclick={`cancelLesson('${b.lesson_id}')`}>
+                            <button type="button" data-action="cancel" data-id={b.lesson_id}>
                               Cancel
                             </button>
-                            <button type="button" onclick={`noShowLesson('${b.lesson_id}')`}>
+                            <button type="button" data-action="no-show" data-id={b.lesson_id}>
                               No-Show
                             </button>
                           </>

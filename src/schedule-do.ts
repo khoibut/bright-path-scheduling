@@ -356,6 +356,28 @@ export class ScheduleDO extends DurableObject<Env> {
         room,
       });
 
+      const slotUnchanged =
+        date === oldS.date &&
+        startMin === oldS.start_min &&
+        durationMin === oldS.duration_min &&
+        tutorId === oldS.tutor_id &&
+        room === oldS.room &&
+        isExamPair === Boolean(oldS.is_exam_pair);
+
+      if (slotUnchanged) {
+        if (note !== existing.booking.note) {
+          this.ctx.storage.sql.exec(
+            "UPDATE bookings SET note = ?, updated_at = ? WHERE lesson_id = ?",
+            note,
+            now,
+            lessonId
+          );
+        }
+        const session = this.fetchSessionById(oldS.session_id)!;
+        const lesson = session.bookings.find((b) => b.lesson_id === lessonId)!;
+        return { lesson, session, post_cutoff_logged: false };
+      }
+
       this.assertNoStudentOverlap(
         existing.booking.student,
         date,

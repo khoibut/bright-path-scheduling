@@ -275,4 +275,28 @@ describe("Bright Path scheduling API & Durable Object", () => {
     const tue = await getSchedule("2026-03-03");
     expect(tue.sessions.some((s) => s.bookings.some((b) => b.lesson_id === "L001"))).toBe(true);
   });
+
+  it("rejects non-object JSON bodies with 400 and skips move audit on note-only PATCH", async () => {
+    for (const payload of ["null", "[]"]) {
+      const res = await exports.default.fetch("http://example.com/api/lessons", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+      });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { code: string }).code).toBe("INVALID_JSON");
+    }
+
+    const patchRes = await exports.default.fetch("http://example.com/api/lessons/L019", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ note: "confirmed by phone" }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect(((await patchRes.json()) as { post_cutoff_logged: boolean }).post_cutoff_logged).toBe(
+      false
+    );
+    const fri = await getSchedule("2026-03-06");
+    expect(fri.post_cutoff_changes).toHaveLength(0);
+  });
 });
