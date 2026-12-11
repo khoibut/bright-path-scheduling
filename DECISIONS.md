@@ -58,3 +58,38 @@
 - **Operating hours & intervals:** "Mid-morning to mid-evening" covers `08:00–22:00` (accommodating `09:00` starts and `L027` ending at `21:30`). Lesson intervals are half-open `[start, end)`, so back-to-back bookings (`10:30–11:30` and `11:30–12:30`) do not conflict.
 - **Load cap counting:** The 6-per-day tutor limit counts active/held teaching sessions (`booked` and `no_show`), excludes `cancelled` lessons (since cancelling frees the slot), and counts an exam pair as **1 teaching session** toward the daily cap.
 - **Seed import vs. write validation:** Historical export rows that violate rules are imported and surfaced as detected conflicts rather than rejected at boot; validation applies to all new creates/updates.
+
+
+---
+
+## 2. Choose What to Build
+
+### Candidate Features
+
+1. **Conflict-safe schedule & post-16:00 change manager (API + hosted daily/tutor view):** Create, move, cancel, and mark no-shows with rule enforcement, an immutable post-cut-off change log, and one zero-scroll live view for the owner and tutors.
+2. **Automated outbound tutor alerts (WhatsApp / `.ics` calendar feed):** Push daily schedules and real-time cancellation alerts directly to tutors.
+3. **Overnight family self-service cancellation intake:** Let families submit nighttime cancellations directly so Mai is not catching up at 07:00 after tutors have left home.
+4. **Waitlist & slot-backfill assistant:** When a cancellation frees a slot, prompt staff with which waiting or later family to offer it to.
+5. **4-hour late-cancellation billing & tutor payroll tracker:** Compute family charges, no-show fees, tutor-sick waivers (`L017`), and half-price exam-pair pricing.
+6. **Recurring term schedules & multi-week planning grid:** Manage repeating weekly bookings across a full term.
+
+### The One Feature Chosen — and Why
+
+**Chosen feature: #1 — Conflict-Safe Schedule & Post-16:00 Change Manager** (REST API + thin hosted daily/tutor view on Cloudflare Workers with a SQLite-backed Durable Object).
+
+- **Foundation for everything else:** Alerts, backfill, billing, and family self-service all depend on a trustworthy source of truth first; automating WhatsApp messages on top of a broken spreadsheet just sends wrong schedules faster.
+- **Removes the 8-week bus factor:** Moves conflict checks (student/tutor/room overlaps), exam-pair rules, Monday closure, and the 6-session/day tutor cap out of Mai's head into code and database constraints anyone can operate safely.
+- **Solves the three loudest daily pains in one vertical slice:**
+  1. Blocks the double-bookings the owner called a system-breaking failure.
+  2. Gives the non-technical owner a hosted, zero-scroll "Today" URL (no local setup, no raw JSON).
+  3. Gives each tutor one canonical phone link (`/?tutor=T1`) highlighting post-16:00 changes instead of conflicting WhatsApp corrections.
+- **Fits the zero-budget constraint:** Runs at $0/month on Cloudflare's free tier without inactivity pausing, while still running locally in one command for development and review.
+
+### What We Leave Broken by Choosing It
+
+- **No active push/WhatsApp notifications:** Post-16:00 changes appear immediately on the live link, but a tutor who forgets to check before leaving home—or copied the day into a personal reminder app—will not get an active ping.
+- **Overnight intake gap:** Families still message Mai on WhatsApp at night; the schedule only updates once staff record the cancellation.
+- **Manual slot backfill:** Staff still have to remember to offer newly freed slots to the tutor's next family.
+- **No billing or payroll:** We track `status` and `cancelled_at` for room/slot availability, not 4-hour late fees, tutor-sick exemptions (`L017`), or half-price exam-pair invoices.
+- **No authentication or role permissions:** Tutor view (`/?tutor=T1`) is read-only by convention rather than login-protected.
+- **Single-day view only:** No recurring booking series or multi-week calendar grid.
