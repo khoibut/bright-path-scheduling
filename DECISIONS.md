@@ -215,6 +215,9 @@ erDiagram
 - **No versioned schema migrations:** `src/schema.ts` relies on `CREATE TABLE IF NOT EXISTS`; adding billing or auth columns in production requires a `PRAGMA user_version` migration runner inside `blockConcurrencyWhile`.
 - **String-matched student names & static tutor roster:** Matching students by `lower(trim(student))` (because the export has no `student_id`) would falsely flag two different Vietnamese students sharing a full name as a double-booking; tutors also have no CRUD UI/API yet.
 - **Passive post-16:00 visibility & demo clock:** Tutors must remember to open their link before leaving home, `PINNED_NOW` is hard-coded to the export week instead of real wall-clock time, quick-date buttons are fixed to `2026-03-03..10`, and Cancel/No-show still use browser `prompt`/`confirm` dialogs.
+- **Staggered range overlaps enforced in code, not DB:** SQLite partial `UNIQUE` indexes only guard identical `start_min` slots (and exclude `is_legacy_seed = 1` rows); staggered overlaps (`09:00–10:30` vs. `10:00–11:00`) depend on serialized `transactionSync()` checks rather than Postgres `EXCLUDE USING gist` range constraints.
+- **Cloudflare DO coupling & backups:** Using `ctx.storage.sql` keeps hosting at $0/month with strong consistency, but couples storage to Cloudflare's SQLite API and has no automated off-platform backup export yet (e.g., a daily alarm snapshotting to R2).
+- **Dual seed-CSV source:** Cold-boot auto-seeding embeds CSV text in `src/seed-data.ts` while `scripts/seed.mjs` reads `tutors.csv` and `lessons_export.csv` from disk, so those copies could drift unless unified or parity-tested.
 
 ### Where My AI Assistant Helped
 
