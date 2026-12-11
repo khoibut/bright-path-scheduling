@@ -1,47 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
-import {
-  DEFAULT_PINNED_NOW,
-  MAX_EXAM_PAIR_STUDENTS,
-  MAX_TUTOR_SESSIONS_PER_DAY,
-  cutoffForDate,
-  detectLegacyConflicts,
-  formatMinutes,
-  getWeekdayName,
-  intervalsOverlap,
-  isAfterCutoff,
-  isMonday,
-  isValidDate,
-  isValidDuration,
-  isValidRoom,
-  isWithinOperatingHours,
-  normalizeStudentName,
-  parseCsv,
-  parseTimeToMinutes,
-} from "./rules";
+import * as rules from "./rules";
 import { SCHEMA_STATEMENTS } from "./schema";
 import { DEFAULT_LESSONS_CSV, DEFAULT_TUTORS_CSV } from "./seed-data";
-import type {
-  BookingStatus,
-  BookingView,
-  CancelLessonInput,
-  CreateLessonInput,
-  DayScheduleResponse,
-  DurationMin,
-  MoveLessonInput,
-  NoShowInput,
-  RoomId,
-  RpcErrorStatus,
-  RpcResult,
-  ScheduleChange,
-  SeedSummary,
-  SessionView,
-  Tutor,
-  TutorLoad,
-} from "./types";
+import type * as T from "./types";
 
 class RpcFailError extends Error {
   constructor(
-    public readonly status: RpcErrorStatus,
+    public readonly status: T.RpcErrorStatus,
     public readonly code: string,
     message: string,
     public readonly details?: unknown
@@ -109,10 +74,10 @@ export class ScheduleDO extends DurableObject<Env> {
   }
 
   private getNow(nowOverride?: string): string {
-    return nowOverride ?? this.env.PINNED_NOW ?? DEFAULT_PINNED_NOW;
+    return nowOverride ?? this.env.PINNED_NOW ?? rules.DEFAULT_PINNED_NOW;
   }
 
-  private runTx<T>(fn: () => T): RpcResult<T> {
+  private runTx<T>(fn: () => T): T.RpcResult<T> {
     try {
       const data = this.ctx.storage.transactionSync(fn);
       return { ok: true, data };
@@ -133,7 +98,7 @@ export class ScheduleDO extends DurableObject<Env> {
   async seedFromCsv(
     tutorsCsv = DEFAULT_TUTORS_CSV,
     lessonsCsv = DEFAULT_LESSONS_CSV
-  ): Promise<RpcResult<SeedSummary>> {
+  ): Promise<T.RpcResult<T.SeedSummary>> {
     return this.runTx(() => this.seedInternal(tutorsCsv, lessonsCsv));
   }
 
@@ -141,12 +106,12 @@ export class ScheduleDO extends DurableObject<Env> {
     dateParam?: string,
     tutorFilter?: string,
     nowOverride?: string
-  ): Promise<RpcResult<DayScheduleResponse>> {
+  ): Promise<T.RpcResult<T.DayScheduleResponse>> {
     const now = this.getNow(nowOverride);
     const defaultDate = now.slice(0, 10);
     const date = (dateParam ?? "").trim() || defaultDate;
 
-    if (!isValidDate(date)) {
+    if (!rules.isValidDate(date)) {
       return {
         ok: false,
         status: 400,
@@ -165,27 +130,27 @@ export class ScheduleDO extends DurableObject<Env> {
           ok: false,
           status: 404,
           code: "TUTOR_NOT_FOUND",
-          message: `Tutor "${tutorId}" does not exist.`,
+          message: `T.Tutor "${tutorId}" does not exist.`,
         };
       }
     }
 
     const allSessions = this.fetchSessionsWithBookings(date);
-    const legacyConflicts = detectLegacyConflicts(allSessions);
+    const legacyConflicts = rules.detectLegacyConflicts(allSessions);
     const sessions = tutorId
       ? allSessions.filter((s) => s.tutor_id === tutorId)
       : allSessions;
 
     const tutors = this.fetchTutorLoads(date);
     const changes = this.fetchChanges(date, tutorId);
-    const cutoffAt = cutoffForDate(date);
+    const cutoffAt = rules.cutoffForDate(date);
 
     return {
       ok: true,
       data: {
         date,
-        weekday: getWeekdayName(date),
-        is_closed_day: isMonday(date),
+        weekday: rules.getWeekdayName(date),
+        is_closed_day: rules.isMonday(date),
         now,
         cutoff_at: cutoffAt,
         is_post_cutoff: Date.parse(now) > Date.parse(cutoffAt),
@@ -203,15 +168,15 @@ export class ScheduleDO extends DurableObject<Env> {
   }
 
   async createLesson(
-    input: CreateLessonInput,
+    input: T.CreateLessonInput,
     nowOverride?: string
-  ): Promise<RpcResult<{ lesson: BookingView; session: SessionView; post_cutoff_logged: boolean }>> {
+  ): Promise<T.RpcResult<{ lesson: T.BookingView; session: T.SessionView; post_cutoff_logged: boolean }>> {
     const now = this.getNow(nowOverride);
     return this.runTx(() => {
       const date = (input.date ?? "").trim();
-      const startMin = parseTimeToMinutes(input.start_time ?? "");
+      const startMin = rules.parseTimeToMinutes(input.start_time ?? "");
       const durationMin = Number(input.duration_min);
-      const student = normalizeStudentName(input.student ?? "");
+      const student = rules.normalizeStudentName(input.student ?? "");
       const tutorId = (input.tutor_id ?? "").trim();
       const room = (input.room ?? "").trim().toUpperCase();
       const isExamPair = Boolean(input.is_exam_pair);
@@ -246,11 +211,11 @@ export class ScheduleDO extends DurableObject<Env> {
               existingExam.session_id
             )
             .one().cnt;
-          if (activeCount >= MAX_EXAM_PAIR_STUDENTS) {
+          if (activeCount >= rules.MAX_EXAM_PAIR_STUDENTS) {
             throw new RpcFailError(
               409,
               "EXAM_PAIR_FULL",
-              `Exam pair in ${room} at ${formatMinutes(startMin!)} already has ${MAX_EXAM_PAIR_STUDENTS} students.`
+              `Exam pair in ${room} at ${rules.formatMinutes(startMin!)} already has ${rules.MAX_EXAM_PAIR_STUDENTS} students.`
             );
           }
           sessionId = existingExam.session_id;
@@ -260,7 +225,7 @@ export class ScheduleDO extends DurableObject<Env> {
             startMin: startMin!,
             durationMin,
             tutorId,
-            room: room as RoomId,
+            room: room as T.RoomId,
             isExamPair: true,
             excludeSessionId: null,
           });
@@ -271,7 +236,7 @@ export class ScheduleDO extends DurableObject<Env> {
           startMin: startMin!,
           durationMin,
           tutorId,
-          room: room as RoomId,
+          room: room as T.RoomId,
           isExamPair: false,
           excludeSessionId: null,
         });
@@ -290,7 +255,7 @@ export class ScheduleDO extends DurableObject<Env> {
       );
 
       let postCutoffLogged = false;
-      if (isAfterCutoff(now, date)) {
+      if (rules.isAfterCutoff(now, date)) {
         postCutoffLogged = true;
         this.insertChange({
           lessonId,
@@ -300,7 +265,7 @@ export class ScheduleDO extends DurableObject<Env> {
           beforeJson: null,
           afterJson: JSON.stringify({
             date,
-            start_time: formatMinutes(startMin!),
+            start_time: rules.formatMinutes(startMin!),
             duration_min: durationMin,
             tutor_id: tutorId,
             room,
@@ -320,9 +285,9 @@ export class ScheduleDO extends DurableObject<Env> {
 
   async moveLesson(
     lessonId: string,
-    input: MoveLessonInput,
+    input: T.MoveLessonInput,
     nowOverride?: string
-  ): Promise<RpcResult<{ lesson: BookingView; session: SessionView; post_cutoff_logged: boolean }>> {
+  ): Promise<T.RpcResult<{ lesson: T.BookingView; session: T.SessionView; post_cutoff_logged: boolean }>> {
     const now = this.getNow(nowOverride);
     return this.runTx(() => {
       const existing = this.fetchBookingAndSession(lessonId);
@@ -337,7 +302,7 @@ export class ScheduleDO extends DurableObject<Env> {
       const oldS = existing.session;
       const date = (input.date ?? oldS.date).trim();
       const startMin = input.start_time
-        ? parseTimeToMinutes(input.start_time)
+        ? rules.parseTimeToMinutes(input.start_time)
         : oldS.start_min;
       const durationMin =
         input.duration_min !== undefined ? Number(input.duration_min) : oldS.duration_min;
@@ -419,11 +384,11 @@ export class ScheduleDO extends DurableObject<Env> {
               existingExam.session_id
             )
             .one().cnt;
-          if (cnt >= MAX_EXAM_PAIR_STUDENTS) {
+          if (cnt >= rules.MAX_EXAM_PAIR_STUDENTS) {
             throw new RpcFailError(
               409,
               "EXAM_PAIR_FULL",
-              `Exam pair in ${room} at ${formatMinutes(startMin!)} already has ${MAX_EXAM_PAIR_STUDENTS} students.`
+              `Exam pair in ${room} at ${rules.formatMinutes(startMin!)} already has ${rules.MAX_EXAM_PAIR_STUDENTS} students.`
             );
           }
           newSessionId = existingExam.session_id;
@@ -433,7 +398,7 @@ export class ScheduleDO extends DurableObject<Env> {
             startMin: startMin!,
             durationMin,
             tutorId,
-            room: room as RoomId,
+            room: room as T.RoomId,
             isExamPair: true,
             excludeSessionId,
           });
@@ -444,7 +409,7 @@ export class ScheduleDO extends DurableObject<Env> {
           startMin: startMin!,
           durationMin,
           tutorId,
-          room: room as RoomId,
+          room: room as T.RoomId,
           isExamPair: false,
           excludeSessionId,
         });
@@ -467,7 +432,7 @@ export class ScheduleDO extends DurableObject<Env> {
 
       const beforeJson = JSON.stringify({
         date: oldS.date,
-        start_time: formatMinutes(oldS.start_min),
+        start_time: rules.formatMinutes(oldS.start_min),
         duration_min: oldS.duration_min,
         tutor_id: oldS.tutor_id,
         room: oldS.room,
@@ -475,7 +440,7 @@ export class ScheduleDO extends DurableObject<Env> {
       });
       const afterJson = JSON.stringify({
         date,
-        start_time: formatMinutes(startMin!),
+        start_time: rules.formatMinutes(startMin!),
         duration_min: durationMin,
         tutor_id: tutorId,
         room,
@@ -483,7 +448,7 @@ export class ScheduleDO extends DurableObject<Env> {
       });
 
       let postCutoffLogged = false;
-      if (isAfterCutoff(now, oldS.date)) {
+      if (rules.isAfterCutoff(now, oldS.date)) {
         postCutoffLogged = true;
         this.insertChange({
           lessonId,
@@ -498,7 +463,7 @@ export class ScheduleDO extends DurableObject<Env> {
       }
       if (
         (date !== oldS.date || tutorId !== oldS.tutor_id) &&
-        isAfterCutoff(now, date)
+        rules.isAfterCutoff(now, date)
       ) {
         postCutoffLogged = true;
         this.insertChange({
@@ -521,9 +486,9 @@ export class ScheduleDO extends DurableObject<Env> {
 
   async cancelLesson(
     lessonId: string,
-    input: CancelLessonInput = {},
+    input: T.CancelLessonInput = {},
     nowOverride?: string
-  ): Promise<RpcResult<{ lesson: BookingView; session_freed: boolean; post_cutoff_logged: boolean }>> {
+  ): Promise<T.RpcResult<{ lesson: T.BookingView; session_freed: boolean; post_cutoff_logged: boolean }>> {
     const now = this.getNow(nowOverride);
     return this.runTx(() => {
       const existing = this.fetchBookingAndSession(lessonId);
@@ -568,7 +533,7 @@ export class ScheduleDO extends DurableObject<Env> {
       }
 
       let postCutoffLogged = false;
-      if (isAfterCutoff(now, existing.session.date)) {
+      if (rules.isAfterCutoff(now, existing.session.date)) {
         postCutoffLogged = true;
         this.insertChange({
           lessonId,
@@ -577,7 +542,7 @@ export class ScheduleDO extends DurableObject<Env> {
           changeType: "cancelled",
           beforeJson: JSON.stringify({
             date: existing.session.date,
-            start_time: formatMinutes(existing.session.start_min),
+            start_time: rules.formatMinutes(existing.session.start_min),
             duration_min: existing.session.duration_min,
             tutor_id: existing.session.tutor_id,
             room: existing.session.room,
@@ -602,9 +567,9 @@ export class ScheduleDO extends DurableObject<Env> {
 
   async markNoShow(
     lessonId: string,
-    input: NoShowInput = {},
+    input: T.NoShowInput = {},
     nowOverride?: string
-  ): Promise<RpcResult<{ lesson: BookingView; session_freed: false; post_cutoff_logged: boolean }>> {
+  ): Promise<T.RpcResult<{ lesson: T.BookingView; session_freed: false; post_cutoff_logged: boolean }>> {
     const now = this.getNow(nowOverride);
     return this.runTx(() => {
       const existing = this.fetchBookingAndSession(lessonId);
@@ -632,7 +597,7 @@ export class ScheduleDO extends DurableObject<Env> {
       );
 
       let postCutoffLogged = false;
-      if (isAfterCutoff(now, existing.session.date)) {
+      if (rules.isAfterCutoff(now, existing.session.date)) {
         postCutoffLogged = true;
         this.insertChange({
           lessonId,
@@ -652,13 +617,13 @@ export class ScheduleDO extends DurableObject<Env> {
     });
   }
 
-  private seedInternal(tutorsCsv: string, lessonsCsv: string): SeedSummary {
+  private seedInternal(tutorsCsv: string, lessonsCsv: string): T.SeedSummary {
     this.ctx.storage.sql.exec("DELETE FROM schedule_changes");
     this.ctx.storage.sql.exec("DELETE FROM bookings");
     this.ctx.storage.sql.exec("DELETE FROM sessions");
     this.ctx.storage.sql.exec("DELETE FROM tutors");
 
-    const tutorRows = parseCsv(tutorsCsv);
+    const tutorRows = rules.parseCsv(tutorsCsv);
     for (const t of tutorRows) {
       this.ctx.storage.sql.exec(
         "INSERT INTO tutors (tutor_id, tutor_name, subject, phone) VALUES (?, ?, ?, ?)",
@@ -669,7 +634,7 @@ export class ScheduleDO extends DurableObject<Env> {
       );
     }
 
-    const lessonRows = parseCsv(lessonsCsv);
+    const lessonRows = rules.parseCsv(lessonsCsv);
     const groups = new Map<string, typeof lessonRows>();
     for (const row of lessonRows) {
       const isExamPairNote = row.note.toLowerCase().includes("exam pair");
@@ -687,7 +652,7 @@ export class ScheduleDO extends DurableObject<Env> {
     for (const [, rows] of groups) {
       const first = rows[0];
       const sessionId = `S-${first.lesson_id}`;
-      const startMin = parseTimeToMinutes(first.start_time);
+      const startMin = rules.parseTimeToMinutes(first.start_time);
       if (startMin === null) {
         throw new RpcFailError(400, "INVALID_SEED_TIME", `Bad seed time on ${first.lesson_id}`);
       }
@@ -711,7 +676,7 @@ export class ScheduleDO extends DurableObject<Env> {
       sessionsLoaded++;
 
       for (const r of rows) {
-        const status = r.status as BookingStatus;
+        const status = r.status as T.BookingStatus;
         const cancelledAt = status === "cancelled" ? r.cancelled_at : null;
         const createdAt = `${r.date}T00:00:00+07:00`;
         const updatedAt = cancelledAt ?? createdAt;
@@ -730,7 +695,7 @@ export class ScheduleDO extends DurableObject<Env> {
         );
         bookingsLoaded++;
 
-        if (status === "cancelled" && cancelledAt && isAfterCutoff(cancelledAt, r.date)) {
+        if (status === "cancelled" && cancelledAt && rules.isAfterCutoff(cancelledAt, r.date)) {
           this.insertChange({
             lessonId: r.lesson_id,
             affectedDate: r.date,
@@ -764,7 +729,7 @@ export class ScheduleDO extends DurableObject<Env> {
       sessions_loaded: sessionsLoaded,
       bookings_loaded: bookingsLoaded,
       post_cutoff_changes: allChanges,
-      legacy_conflicts: detectLegacyConflicts(allSessions),
+      legacy_conflicts: rules.detectLegacyConflicts(allSessions),
     };
   }
 
@@ -777,10 +742,10 @@ export class ScheduleDO extends DurableObject<Env> {
     room: string;
   }): void {
     const { date, startMin, durationMin, student, tutorId, room } = params;
-    if (!isValidDate(date)) {
+    if (!rules.isValidDate(date)) {
       throw new RpcFailError(400, "INVALID_DATE", `Invalid date "${date}". Expected YYYY-MM-DD.`);
     }
-    if (isMonday(date)) {
+    if (rules.isMonday(date)) {
       throw new RpcFailError(
         400,
         "CLOSED_ON_MONDAY",
@@ -790,17 +755,17 @@ export class ScheduleDO extends DurableObject<Env> {
     if (startMin === null) {
       throw new RpcFailError(400, "INVALID_TIME", "Invalid start_time. Expected HH:MM (24-hour).");
     }
-    if (!isValidDuration(durationMin)) {
+    if (!rules.isValidDuration(durationMin)) {
       throw new RpcFailError(400, "INVALID_DURATION", "Lessons must be 60 or 90 minutes.");
     }
-    if (!isWithinOperatingHours(startMin, durationMin)) {
+    if (!rules.isWithinOperatingHours(startMin, durationMin)) {
       throw new RpcFailError(
         400,
         "OUTSIDE_OPERATING_HOURS",
         "Lessons must fit within operating hours (08:00–22:00)."
       );
     }
-    if (!isValidRoom(room)) {
+    if (!rules.isValidRoom(room)) {
       throw new RpcFailError(400, "INVALID_ROOM", `Room "${room}" must be one of R1–R6.`);
     }
     if (!student) {
@@ -810,7 +775,7 @@ export class ScheduleDO extends DurableObject<Env> {
       .exec<{ tutor_id: string }>("SELECT tutor_id FROM tutors WHERE tutor_id = ?", tutorId)
       .toArray()[0];
     if (!tutor) {
-      throw new RpcFailError(404, "TUTOR_NOT_FOUND", `Tutor "${tutorId}" does not exist.`);
+      throw new RpcFailError(404, "TUTOR_NOT_FOUND", `T.Tutor "${tutorId}" does not exist.`);
     }
   }
 
@@ -844,11 +809,11 @@ export class ScheduleDO extends DurableObject<Env> {
       .toArray();
 
     for (const r of rows) {
-      if (intervalsOverlap(startMin, durationMin, r.start_min, r.duration_min)) {
+      if (rules.intervalsOverlap(startMin, durationMin, r.start_min, r.duration_min)) {
         throw new RpcFailError(
           409,
           "STUDENT_CONFLICT",
-          `Student "${student}" is already booked on ${date} at ${formatMinutes(r.start_min)}–${formatMinutes(r.start_min + r.duration_min)} (${r.tutor_id}, ${r.room}).`
+          `Student "${student}" is already booked on ${date} at ${rules.formatMinutes(r.start_min)}–${rules.formatMinutes(r.start_min + r.duration_min)} (${r.tutor_id}, ${r.room}).`
         );
       }
     }
@@ -859,7 +824,7 @@ export class ScheduleDO extends DurableObject<Env> {
     startMin: number;
     durationMin: number;
     tutorId: string;
-    room: RoomId;
+    room: T.RoomId;
     isExamPair: boolean;
     excludeSessionId: string | null;
   }): string {
@@ -884,7 +849,7 @@ export class ScheduleDO extends DurableObject<Env> {
       .toArray();
 
     for (const s of daySessions) {
-      if (!intervalsOverlap(startMin, durationMin, s.start_min, s.duration_min)) continue;
+      if (!rules.intervalsOverlap(startMin, durationMin, s.start_min, s.duration_min)) continue;
 
       if (s.room === room) {
         if (
@@ -897,13 +862,13 @@ export class ScheduleDO extends DurableObject<Env> {
           throw new RpcFailError(
             409,
             "ROOM_CONFLICT",
-            `Room ${room} at ${formatMinutes(startMin)} holds an exam pair; pass is_exam_pair=true to add a second student.`
+            `Room ${room} at ${rules.formatMinutes(startMin)} holds an exam pair; pass is_exam_pair=true to add a second student.`
           );
         }
         throw new RpcFailError(
           409,
           "ROOM_CONFLICT",
-          `Room ${room} is already occupied on ${date} (${formatMinutes(s.start_min)}–${formatMinutes(s.start_min + s.duration_min)}).`
+          `Room ${room} is already occupied on ${date} (${rules.formatMinutes(s.start_min)}–${rules.formatMinutes(s.start_min + s.duration_min)}).`
         );
       }
 
@@ -911,17 +876,17 @@ export class ScheduleDO extends DurableObject<Env> {
         throw new RpcFailError(
           409,
           "TUTOR_CONFLICT",
-          `Tutor ${tutorId} is already teaching on ${date} (${formatMinutes(s.start_min)}–${formatMinutes(s.start_min + s.duration_min)} in ${s.room}).`
+          `T.Tutor ${tutorId} is already teaching on ${date} (${rules.formatMinutes(s.start_min)}–${rules.formatMinutes(s.start_min + s.duration_min)} in ${s.room}).`
         );
       }
     }
 
     const tutorSessionCount = daySessions.filter((s) => s.tutor_id === tutorId).length;
-    if (tutorSessionCount >= MAX_TUTOR_SESSIONS_PER_DAY) {
+    if (tutorSessionCount >= rules.MAX_TUTOR_SESSIONS_PER_DAY) {
       throw new RpcFailError(
         409,
         "TUTOR_DAILY_LIMIT_EXCEEDED",
-        `Tutor ${tutorId} already has ${tutorSessionCount}/${MAX_TUTOR_SESSIONS_PER_DAY} active sessions on ${date}.`
+        `T.Tutor ${tutorId} already has ${tutorSessionCount}/${rules.MAX_TUTOR_SESSIONS_PER_DAY} active sessions on ${date}.`
       );
     }
 
@@ -997,7 +962,7 @@ export class ScheduleDO extends DurableObject<Env> {
     return { booking, session };
   }
 
-  private fetchSessionById(sessionId: string): SessionView | null {
+  private fetchSessionById(sessionId: string): T.SessionView | null {
     const row = this.ctx.storage.sql
       .exec<SessionRow>(
         `SELECT s.*, t.tutor_name
@@ -1017,7 +982,7 @@ export class ScheduleDO extends DurableObject<Env> {
     return this.mapSession(row, bookings);
   }
 
-  private fetchSessionsWithBookings(date?: string): SessionView[] {
+  private fetchSessionsWithBookings(date?: string): T.SessionView[] {
     const sessionRows = date
       ? this.ctx.storage.sql
           .exec<SessionRow>(
@@ -1050,7 +1015,7 @@ export class ScheduleDO extends DurableObject<Env> {
           .exec<BookingRow>("SELECT * FROM bookings ORDER BY lesson_id")
           .toArray();
 
-    const bySession = new Map<string, BookingView[]>();
+    const bySession = new Map<string, T.BookingView[]>();
     for (const b of bookingRows) {
       const list = bySession.get(b.session_id) ?? [];
       list.push(this.mapBooking(b));
@@ -1060,9 +1025,9 @@ export class ScheduleDO extends DurableObject<Env> {
     return sessionRows.map((s) => this.mapSession(s, bySession.get(s.session_id) ?? []));
   }
 
-  private fetchTutorLoads(date: string): TutorLoad[] {
+  private fetchTutorLoads(date: string): T.TutorLoad[] {
     const tutors = this.ctx.storage.sql
-      .exec<Tutor & { [key: string]: SqlStorageValue }>(
+      .exec<T.Tutor & { [key: string]: SqlStorageValue }>(
         "SELECT tutor_id, tutor_name, subject, phone FROM tutors ORDER BY tutor_id"
       )
       .toArray();
@@ -1084,13 +1049,13 @@ export class ScheduleDO extends DurableObject<Env> {
         subject: t.subject,
         phone: t.phone,
         active_sessions: active,
-        max_sessions: MAX_TUTOR_SESSIONS_PER_DAY,
-        over_limit: active > MAX_TUTOR_SESSIONS_PER_DAY,
+        max_sessions: rules.MAX_TUTOR_SESSIONS_PER_DAY,
+        over_limit: active > rules.MAX_TUTOR_SESSIONS_PER_DAY,
       };
     });
   }
 
-  private fetchChanges(date?: string, tutorId?: string | null): ScheduleChange[] {
+  private fetchChanges(date?: string, tutorId?: string | null): T.ScheduleChange[] {
     let sql = `SELECT c.*, t.tutor_name
                FROM schedule_changes c
                JOIN tutors t ON t.tutor_id = c.tutor_id`;
@@ -1118,7 +1083,7 @@ export class ScheduleDO extends DurableObject<Env> {
         affected_date: c.affected_date,
         tutor_id: c.tutor_id,
         tutor_name: c.tutor_name,
-        change_type: c.change_type as ScheduleChange["change_type"],
+        change_type: c.change_type as T.ScheduleChange["change_type"],
         before_json: c.before_json,
         after_json: c.after_json,
         reason: c.reason,
@@ -1126,17 +1091,17 @@ export class ScheduleDO extends DurableObject<Env> {
       }));
   }
 
-  private mapSession(row: SessionRow, bookings: BookingView[]): SessionView {
+  private mapSession(row: SessionRow, bookings: T.BookingView[]): T.SessionView {
     return {
       session_id: row.session_id,
       date: row.date,
-      start_time: formatMinutes(row.start_min),
-      end_time: formatMinutes(row.start_min + row.duration_min),
+      start_time: rules.formatMinutes(row.start_min),
+      end_time: rules.formatMinutes(row.start_min + row.duration_min),
       start_min: row.start_min,
-      duration_min: row.duration_min as DurationMin,
+      duration_min: row.duration_min as T.DurationMin,
       tutor_id: row.tutor_id,
       tutor_name: row.tutor_name,
-      room: row.room as RoomId,
+      room: row.room as T.RoomId,
       is_exam_pair: row.is_exam_pair === 1,
       is_active: row.is_active === 1,
       is_legacy_seed: row.is_legacy_seed === 1,
@@ -1144,11 +1109,11 @@ export class ScheduleDO extends DurableObject<Env> {
     };
   }
 
-  private mapBooking = (row: BookingRow): BookingView => ({
+  private mapBooking = (row: BookingRow): T.BookingView => ({
     lesson_id: row.lesson_id,
     session_id: row.session_id,
     student: row.student,
-    status: row.status as BookingStatus,
+    status: row.status as T.BookingStatus,
     cancelled_at: row.cancelled_at,
     note: row.note,
     created_at: row.created_at,
