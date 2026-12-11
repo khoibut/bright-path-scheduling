@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import * as queries from "./queries";
 import * as rules from "./rules";
 import { SCHEMA_STATEMENTS } from "./schema";
 import { DEFAULT_LESSONS_CSV, DEFAULT_TUTORS_CSV } from "./seed-data";
@@ -13,46 +14,6 @@ class RpcFailError extends Error {
   ) {
     super(message);
   }
-}
-
-interface SessionRow {
-  session_id: string;
-  date: string;
-  start_min: number;
-  duration_min: number;
-  tutor_id: string;
-  tutor_name: string;
-  room: string;
-  is_exam_pair: number;
-  is_active: number;
-  is_legacy_seed: number;
-  [key: string]: SqlStorageValue;
-}
-
-interface BookingRow {
-  lesson_id: string;
-  session_id: string;
-  student: string;
-  status: string;
-  cancelled_at: string | null;
-  note: string;
-  created_at: string;
-  updated_at: string;
-  [key: string]: SqlStorageValue;
-}
-
-interface ChangeRow {
-  change_id: number;
-  lesson_id: string;
-  affected_date: string;
-  tutor_id: string;
-  tutor_name: string;
-  change_type: string;
-  before_json: string | null;
-  after_json: string | null;
-  reason: string;
-  changed_at: string;
-  [key: string]: SqlStorageValue;
 }
 
 export class ScheduleDO extends DurableObject<Env> {
@@ -77,7 +38,7 @@ export class ScheduleDO extends DurableObject<Env> {
     return nowOverride ?? this.env.PINNED_NOW ?? rules.DEFAULT_PINNED_NOW;
   }
 
-  private runTx<T>(fn: () => T): T.RpcResult<T> {
+  private runTx<R>(fn: () => R): T.RpcResult<R> {
     try {
       const data = this.ctx.storage.transactionSync(fn);
       return { ok: true, data };
@@ -130,19 +91,19 @@ export class ScheduleDO extends DurableObject<Env> {
           ok: false,
           status: 404,
           code: "TUTOR_NOT_FOUND",
-          message: `T.Tutor "${tutorId}" does not exist.`,
+          message: `Tutor "${tutorId}" does not exist.`,
         };
       }
     }
 
-    const allSessions = this.fetchSessionsWithBookings(date);
+    const allSessions = queries.fetchSessionsWithBookings(this.ctx.storage.sql, date);
     const legacyConflicts = rules.detectLegacyConflicts(allSessions);
     const sessions = tutorId
       ? allSessions.filter((s) => s.tutor_id === tutorId)
       : allSessions;
 
-    const tutors = this.fetchTutorLoads(date);
-    const changes = this.fetchChanges(date, tutorId);
+    const tutors = queries.fetchTutorLoads(this.ctx.storage.sql, date);
+    const changes = queries.fetchChanges(this.ctx.storage.sql, date, tutorId);
     const cutoffAt = rules.cutoffForDate(date);
 
     return {
@@ -198,7 +159,7 @@ export class ScheduleDO extends DurableObject<Env> {
         excludeSessionId: null,
       });
 
-      const lessonId = this.nextLessonId();
+      const lessonId = queries.nextLessonId(this.ctx.storage.sql);
       this.ctx.storage.sql.exec(
         `INSERT INTO bookings (lesson_id, session_id, student, status, cancelled_at, note, created_at, updated_at)
          VALUES (?, ?, ?, 'booked', NULL, ?, ?, ?)`,
@@ -213,27 +174,27 @@ export class ScheduleDO extends DurableObject<Env> {
       let postCutoffLogged = false;
       if (rules.isAfterCutoff(now, date)) {
         postCutoffLogged = true;
-        this.insertChange({
+        queries.insertChange(this.ctx.storage.sql, {
           lessonId,
           affectedDate: date,
           tutorId,
           changeType: "added",
           beforeJson: null,
-          afterJson: JSON.stringify({
+          afterJson: queries.slotSnapshot({
             date,
-            start_time: rules.formatMinutes(startMin!),
-            duration_min: durationMin,
-            tutor_id: tutorId,
+            startTime: rules.formatMinutes(startMin!),
+            durationMin,
+            tutorId,
             room,
             student,
-            is_exam_pair: isExamPair,
+            isExamPair,
           }),
           reason: note || "Booked after 16:00 cut-off",
           changedAt: now,
         });
       }
 
-      const session = this.fetchSessionById(sessionId)!;
+      const session = queries.fetchSessionById(this.ctx.storage.sql, sessionId)!;
       const lesson = session.bookings.find((b) => b.lesson_id === lessonId)!;
       return { lesson, session, post_cutoff_logged: postCutoffLogged };
     });
@@ -246,7 +207,10 @@ export class ScheduleDO extends DurableObject<Env> {
   ): Promise<T.RpcResult<{ lesson: T.BookingView; session: T.SessionView; post_cutoff_logged: boolean }>> {
     const now = this.getNow(nowOverride);
     return this.runTx(() => {
-      const existing = this.fetchBookingAndSession(lessonId);
+      const existing = queries.fetchBookingAndSession(this.ctx.storage.sql, lessonId);
+      if (!existing) {
+        throw new RpcFailError(404, "LESSON_NOT_FOUND", `Lesson "${lessonId}" not found.`);
+      }
       if (existing.booking.status !== "booked") {
         throw new RpcFailError(
           409,
@@ -294,7 +258,7 @@ export class ScheduleDO extends DurableObject<Env> {
             lessonId
           );
         }
-        const session = this.fetchSessionById(oldS.session_id)!;
+        const session = queries.fetchSessionById(this.ctx.storage.sql, oldS.session_id)!;
         const lesson = session.bookings.find((b) => b.lesson_id === lessonId)!;
         return { lesson, session, post_cutoff_logged: false };
       }
@@ -307,12 +271,7 @@ export class ScheduleDO extends DurableObject<Env> {
         lessonId
       );
 
-      const activeInOld = this.ctx.storage.sql
-        .exec<{ cnt: number }>(
-          "SELECT COUNT(*) AS cnt FROM bookings WHERE session_id = ? AND status != 'cancelled'",
-          oldS.session_id
-        )
-        .one().cnt;
+      const activeInOld = queries.countActiveBookings(this.ctx.storage.sql, oldS.session_id);
       const oldSessionWillBeEmpty = activeInOld <= 1;
       const excludeSessionId = oldSessionWillBeEmpty ? oldS.session_id : null;
 
@@ -342,19 +301,19 @@ export class ScheduleDO extends DurableObject<Env> {
         );
       }
 
-      const beforeJson = JSON.stringify({
+      const beforeJson = queries.slotSnapshot({
         date: oldS.date,
-        start_time: rules.formatMinutes(oldS.start_min),
-        duration_min: oldS.duration_min,
-        tutor_id: oldS.tutor_id,
+        startTime: rules.formatMinutes(oldS.start_min),
+        durationMin: oldS.duration_min,
+        tutorId: oldS.tutor_id,
         room: oldS.room,
         student: existing.booking.student,
       });
-      const afterJson = JSON.stringify({
+      const afterJson = queries.slotSnapshot({
         date,
-        start_time: rules.formatMinutes(startMin!),
-        duration_min: durationMin,
-        tutor_id: tutorId,
+        startTime: rules.formatMinutes(startMin!),
+        durationMin,
+        tutorId,
         room,
         student: existing.booking.student,
       });
@@ -362,7 +321,7 @@ export class ScheduleDO extends DurableObject<Env> {
       let postCutoffLogged = false;
       if (rules.isAfterCutoff(now, oldS.date)) {
         postCutoffLogged = true;
-        this.insertChange({
+        queries.insertChange(this.ctx.storage.sql, {
           lessonId,
           affectedDate: oldS.date,
           tutorId: oldS.tutor_id,
@@ -378,7 +337,7 @@ export class ScheduleDO extends DurableObject<Env> {
         rules.isAfterCutoff(now, date)
       ) {
         postCutoffLogged = true;
-        this.insertChange({
+        queries.insertChange(this.ctx.storage.sql, {
           lessonId,
           affectedDate: date,
           tutorId,
@@ -390,7 +349,7 @@ export class ScheduleDO extends DurableObject<Env> {
         });
       }
 
-      const session = this.fetchSessionById(newSessionId)!;
+      const session = queries.fetchSessionById(this.ctx.storage.sql, newSessionId)!;
       const lesson = session.bookings.find((b) => b.lesson_id === lessonId)!;
       return { lesson, session, post_cutoff_logged: postCutoffLogged };
     });
@@ -403,7 +362,10 @@ export class ScheduleDO extends DurableObject<Env> {
   ): Promise<T.RpcResult<{ lesson: T.BookingView; session_freed: boolean; post_cutoff_logged: boolean }>> {
     const now = this.getNow(nowOverride);
     return this.runTx(() => {
-      const existing = this.fetchBookingAndSession(lessonId);
+      const existing = queries.fetchBookingAndSession(this.ctx.storage.sql, lessonId);
+      if (!existing) {
+        throw new RpcFailError(404, "LESSON_NOT_FOUND", `Lesson "${lessonId}" not found.`);
+      }
       if (existing.booking.status !== "booked") {
         throw new RpcFailError(
           409,
@@ -429,12 +391,10 @@ export class ScheduleDO extends DurableObject<Env> {
         lessonId
       );
 
-      const remaining = this.ctx.storage.sql
-        .exec<{ cnt: number }>(
-          "SELECT COUNT(*) AS cnt FROM bookings WHERE session_id = ? AND status != 'cancelled'",
-          existing.session.session_id
-        )
-        .one().cnt;
+      const remaining = queries.countActiveBookings(
+        this.ctx.storage.sql,
+        existing.session.session_id
+      );
 
       const sessionFreed = remaining === 0;
       if (sessionFreed) {
@@ -447,16 +407,16 @@ export class ScheduleDO extends DurableObject<Env> {
       let postCutoffLogged = false;
       if (rules.isAfterCutoff(now, existing.session.date)) {
         postCutoffLogged = true;
-        this.insertChange({
+        queries.insertChange(this.ctx.storage.sql, {
           lessonId,
           affectedDate: existing.session.date,
           tutorId: existing.session.tutor_id,
           changeType: "cancelled",
-          beforeJson: JSON.stringify({
+          beforeJson: queries.slotSnapshot({
             date: existing.session.date,
-            start_time: rules.formatMinutes(existing.session.start_min),
-            duration_min: existing.session.duration_min,
-            tutor_id: existing.session.tutor_id,
+            startTime: rules.formatMinutes(existing.session.start_min),
+            durationMin: existing.session.duration_min,
+            tutorId: existing.session.tutor_id,
             room: existing.session.room,
             student: existing.booking.student,
             status: "booked",
@@ -471,7 +431,7 @@ export class ScheduleDO extends DurableObject<Env> {
         });
       }
 
-      const updated = this.fetchSessionById(existing.session.session_id)!;
+      const updated = queries.fetchSessionById(this.ctx.storage.sql, existing.session.session_id)!;
       const lesson = updated.bookings.find((b) => b.lesson_id === lessonId)!;
       return { lesson, session_freed: sessionFreed, post_cutoff_logged: postCutoffLogged };
     });
@@ -484,7 +444,10 @@ export class ScheduleDO extends DurableObject<Env> {
   ): Promise<T.RpcResult<{ lesson: T.BookingView; session_freed: false; post_cutoff_logged: boolean }>> {
     const now = this.getNow(nowOverride);
     return this.runTx(() => {
-      const existing = this.fetchBookingAndSession(lessonId);
+      const existing = queries.fetchBookingAndSession(this.ctx.storage.sql, lessonId);
+      if (!existing) {
+        throw new RpcFailError(404, "LESSON_NOT_FOUND", `Lesson "${lessonId}" not found.`);
+      }
       if (existing.booking.status !== "booked") {
         throw new RpcFailError(
           409,
@@ -511,7 +474,7 @@ export class ScheduleDO extends DurableObject<Env> {
       let postCutoffLogged = false;
       if (rules.isAfterCutoff(now, existing.session.date)) {
         postCutoffLogged = true;
-        this.insertChange({
+        queries.insertChange(this.ctx.storage.sql, {
           lessonId,
           affectedDate: existing.session.date,
           tutorId: existing.session.tutor_id,
@@ -523,7 +486,7 @@ export class ScheduleDO extends DurableObject<Env> {
         });
       }
 
-      const updated = this.fetchSessionById(existing.session.session_id)!;
+      const updated = queries.fetchSessionById(this.ctx.storage.sql, existing.session.session_id)!;
       const lesson = updated.bookings.find((b) => b.lesson_id === lessonId)!;
       return { lesson, session_freed: false, post_cutoff_logged: postCutoffLogged };
     });
@@ -608,16 +571,16 @@ export class ScheduleDO extends DurableObject<Env> {
         bookingsLoaded++;
 
         if (status === "cancelled" && cancelledAt && rules.isAfterCutoff(cancelledAt, r.date)) {
-          this.insertChange({
+          queries.insertChange(this.ctx.storage.sql, {
             lessonId: r.lesson_id,
             affectedDate: r.date,
             tutorId: r.tutor_id,
             changeType: "cancelled",
-            beforeJson: JSON.stringify({
+            beforeJson: queries.slotSnapshot({
               date: r.date,
-              start_time: r.start_time,
-              duration_min: Number(r.duration_min),
-              tutor_id: r.tutor_id,
+              startTime: r.start_time,
+              durationMin: Number(r.duration_min),
+              tutorId: r.tutor_id,
               room: r.room,
               student: r.student,
               status: "booked",
@@ -634,8 +597,8 @@ export class ScheduleDO extends DurableObject<Env> {
       }
     }
 
-    const allSessions = this.fetchSessionsWithBookings();
-    const allChanges = this.fetchChanges();
+    const allSessions = queries.fetchSessionsWithBookings(this.ctx.storage.sql);
+    const allChanges = queries.fetchChanges(this.ctx.storage.sql);
     return {
       tutors_loaded: tutorRows.length,
       sessions_loaded: sessionsLoaded,
@@ -687,7 +650,7 @@ export class ScheduleDO extends DurableObject<Env> {
       .exec<{ tutor_id: string }>("SELECT tutor_id FROM tutors WHERE tutor_id = ?", tutorId)
       .toArray()[0];
     if (!tutor) {
-      throw new RpcFailError(404, "TUTOR_NOT_FOUND", `T.Tutor "${tutorId}" does not exist.`);
+      throw new RpcFailError(404, "TUTOR_NOT_FOUND", `Tutor "${tutorId}" does not exist.`);
     }
   }
 
@@ -771,12 +734,10 @@ export class ScheduleDO extends DurableObject<Env> {
         .toArray()[0];
 
       if (existingExam) {
-        const activeCount = this.ctx.storage.sql
-          .exec<{ cnt: number }>(
-            "SELECT COUNT(*) AS cnt FROM bookings WHERE session_id = ? AND status != 'cancelled'",
-            existingExam.session_id
-          )
-          .one().cnt;
+        const activeCount = queries.countActiveBookings(
+          this.ctx.storage.sql,
+          existingExam.session_id
+        );
         if (activeCount >= rules.MAX_EXAM_PAIR_STUDENTS) {
           throw new RpcFailError(
             409,
@@ -856,7 +817,7 @@ export class ScheduleDO extends DurableObject<Env> {
         throw new RpcFailError(
           409,
           "TUTOR_CONFLICT",
-          `T.Tutor ${tutorId} is already teaching on ${date} (${rules.formatMinutes(s.start_min)}–${rules.formatMinutes(s.start_min + s.duration_min)} in ${s.room}).`
+          `Tutor ${tutorId} is already teaching on ${date} (${rules.formatMinutes(s.start_min)}–${rules.formatMinutes(s.start_min + s.duration_min)} in ${s.room}).`
         );
       }
     }
@@ -866,7 +827,7 @@ export class ScheduleDO extends DurableObject<Env> {
       throw new RpcFailError(
         409,
         "TUTOR_DAILY_LIMIT_EXCEEDED",
-        `T.Tutor ${tutorId} already has ${tutorSessionCount}/${rules.MAX_TUTOR_SESSIONS_PER_DAY} active sessions on ${date}.`
+        `Tutor ${tutorId} already has ${tutorSessionCount}/${rules.MAX_TUTOR_SESSIONS_PER_DAY} active sessions on ${date}.`
       );
     }
 
@@ -884,219 +845,4 @@ export class ScheduleDO extends DurableObject<Env> {
     );
     return sessionId;
   }
-
-  private nextLessonId(): string {
-    const rows = this.ctx.storage.sql
-      .exec<{ lesson_id: string }>("SELECT lesson_id FROM bookings WHERE lesson_id GLOB 'L[0-9]*'")
-      .toArray();
-    let maxNum = 0;
-    for (const r of rows) {
-      const n = Number(r.lesson_id.slice(1));
-      if (Number.isFinite(n) && n > maxNum) maxNum = n;
-    }
-    return `L${String(maxNum + 1).padStart(3, "0")}`;
-  }
-
-  private insertChange(params: {
-    lessonId: string;
-    affectedDate: string;
-    tutorId: string;
-    changeType: "added" | "moved" | "cancelled" | "no_show";
-    beforeJson: string | null;
-    afterJson: string | null;
-    reason: string;
-    changedAt: string;
-  }): void {
-    this.ctx.storage.sql.exec(
-      `INSERT INTO schedule_changes (lesson_id, affected_date, tutor_id, change_type, before_json, after_json, reason, changed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      params.lessonId,
-      params.affectedDate,
-      params.tutorId,
-      params.changeType,
-      params.beforeJson,
-      params.afterJson,
-      params.reason,
-      params.changedAt
-    );
-  }
-
-  private fetchBookingAndSession(lessonId: string): {
-    booking: BookingRow;
-    session: SessionRow;
-  } {
-    const booking = this.ctx.storage.sql
-      .exec<BookingRow>("SELECT * FROM bookings WHERE lesson_id = ?", lessonId)
-      .toArray()[0];
-    if (!booking) {
-      throw new RpcFailError(404, "LESSON_NOT_FOUND", `Lesson "${lessonId}" not found.`);
-    }
-    const session = this.ctx.storage.sql
-      .exec<SessionRow>(
-        `SELECT s.*, t.tutor_name
-         FROM sessions s JOIN tutors t ON t.tutor_id = s.tutor_id
-         WHERE s.session_id = ?`,
-        booking.session_id
-      )
-      .one();
-    return { booking, session };
-  }
-
-  private fetchSessionById(sessionId: string): T.SessionView | null {
-    const row = this.ctx.storage.sql
-      .exec<SessionRow>(
-        `SELECT s.*, t.tutor_name
-         FROM sessions s JOIN tutors t ON t.tutor_id = s.tutor_id
-         WHERE s.session_id = ?`,
-        sessionId
-      )
-      .toArray()[0];
-    if (!row) return null;
-    const bookings = this.ctx.storage.sql
-      .exec<BookingRow>(
-        "SELECT * FROM bookings WHERE session_id = ? ORDER BY lesson_id",
-        sessionId
-      )
-      .toArray()
-      .map(this.mapBooking);
-    return this.mapSession(row, bookings);
-  }
-
-  private fetchSessionsWithBookings(date?: string): T.SessionView[] {
-    const sessionRows = date
-      ? this.ctx.storage.sql
-          .exec<SessionRow>(
-            `SELECT s.*, t.tutor_name
-             FROM sessions s JOIN tutors t ON t.tutor_id = s.tutor_id
-             WHERE s.date = ?
-             ORDER BY s.start_min, s.room, s.session_id`,
-            date
-          )
-          .toArray()
-      : this.ctx.storage.sql
-          .exec<SessionRow>(
-            `SELECT s.*, t.tutor_name
-             FROM sessions s JOIN tutors t ON t.tutor_id = s.tutor_id
-             ORDER BY s.date, s.start_min, s.room, s.session_id`
-          )
-          .toArray();
-
-    const bookingRows = date
-      ? this.ctx.storage.sql
-          .exec<BookingRow>(
-            `SELECT b.*
-             FROM bookings b JOIN sessions s ON s.session_id = b.session_id
-             WHERE s.date = ?
-             ORDER BY b.lesson_id`,
-            date
-          )
-          .toArray()
-      : this.ctx.storage.sql
-          .exec<BookingRow>("SELECT * FROM bookings ORDER BY lesson_id")
-          .toArray();
-
-    const bySession = new Map<string, T.BookingView[]>();
-    for (const b of bookingRows) {
-      const list = bySession.get(b.session_id) ?? [];
-      list.push(this.mapBooking(b));
-      bySession.set(b.session_id, list);
-    }
-
-    return sessionRows.map((s) => this.mapSession(s, bySession.get(s.session_id) ?? []));
-  }
-
-  private fetchTutorLoads(date: string): T.TutorLoad[] {
-    const tutors = this.ctx.storage.sql
-      .exec<T.Tutor & { [key: string]: SqlStorageValue }>(
-        "SELECT tutor_id, tutor_name, subject, phone FROM tutors ORDER BY tutor_id"
-      )
-      .toArray();
-    const counts = this.ctx.storage.sql
-      .exec<{ tutor_id: string; cnt: number }>(
-        `SELECT tutor_id, COUNT(*) AS cnt
-         FROM sessions
-         WHERE date = ? AND is_active = 1
-         GROUP BY tutor_id`,
-        date
-      )
-      .toArray();
-    const countMap = new Map(counts.map((c) => [c.tutor_id, c.cnt]));
-    return tutors.map((t) => {
-      const active = countMap.get(t.tutor_id) ?? 0;
-      return {
-        tutor_id: t.tutor_id,
-        tutor_name: t.tutor_name,
-        subject: t.subject,
-        phone: t.phone,
-        active_sessions: active,
-        max_sessions: rules.MAX_TUTOR_SESSIONS_PER_DAY,
-        over_limit: active > rules.MAX_TUTOR_SESSIONS_PER_DAY,
-      };
-    });
-  }
-
-  private fetchChanges(date?: string, tutorId?: string | null): T.ScheduleChange[] {
-    let sql = `SELECT c.*, t.tutor_name
-               FROM schedule_changes c
-               JOIN tutors t ON t.tutor_id = c.tutor_id`;
-    const clauses: string[] = [];
-    const args: SqlStorageValue[] = [];
-    if (date) {
-      clauses.push("c.affected_date = ?");
-      args.push(date);
-    }
-    if (tutorId) {
-      clauses.push("c.tutor_id = ?");
-      args.push(tutorId);
-    }
-    if (clauses.length > 0) {
-      sql += ` WHERE ${clauses.join(" AND ")}`;
-    }
-    sql += " ORDER BY c.change_id DESC";
-
-    return this.ctx.storage.sql
-      .exec<ChangeRow>(sql, ...args)
-      .toArray()
-      .map((c) => ({
-        change_id: c.change_id,
-        lesson_id: c.lesson_id,
-        affected_date: c.affected_date,
-        tutor_id: c.tutor_id,
-        tutor_name: c.tutor_name,
-        change_type: c.change_type as T.ScheduleChange["change_type"],
-        before_json: c.before_json,
-        after_json: c.after_json,
-        reason: c.reason,
-        changed_at: c.changed_at,
-      }));
-  }
-
-  private mapSession(row: SessionRow, bookings: T.BookingView[]): T.SessionView {
-    return {
-      session_id: row.session_id,
-      date: row.date,
-      start_time: rules.formatMinutes(row.start_min),
-      end_time: rules.formatMinutes(row.start_min + row.duration_min),
-      start_min: row.start_min,
-      duration_min: row.duration_min as T.DurationMin,
-      tutor_id: row.tutor_id,
-      tutor_name: row.tutor_name,
-      room: row.room as T.RoomId,
-      is_exam_pair: row.is_exam_pair === 1,
-      is_active: row.is_active === 1,
-      is_legacy_seed: row.is_legacy_seed === 1,
-      bookings,
-    };
-  }
-
-  private mapBooking = (row: BookingRow): T.BookingView => ({
-    lesson_id: row.lesson_id,
-    session_id: row.session_id,
-    student: row.student,
-    status: row.status as T.BookingStatus,
-    cancelled_at: row.cancelled_at,
-    note: row.note,
-    created_at: row.created_at,
-    updated_at: row.updated_at,
-  });
 }
