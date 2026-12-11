@@ -4,6 +4,12 @@ A minimal **Conflict-Safe Daily Schedule & Post-16:00 Change Manager** built for
 
 See [DECISIONS.md](./DECISIONS.md) for the full problem analysis, single-feature prioritisation, data model, DB-vs-code rule split, and API rationale.
 
+## Live Demo
+
+- **Owner / Front-desk view:** https://bright-path-scheduling.khoibut09.workers.dev/
+- **Tutor read-only view (`Ngoc Anh`):** https://bright-path-scheduling.khoibut09.workers.dev/?tutor=T1
+- **JSON Schedule API:** https://bright-path-scheduling.khoibut09.workers.dev/api/schedule
+
 ## Architecture
 
 ```mermaid
@@ -45,6 +51,8 @@ npm run seed
 ```
 
 ## Run Tests & Typecheck
+
+Runs 13 unit and `workerd` Durable Object integration tests plus strict TypeScript checks:
 
 ```bash
 npm test
