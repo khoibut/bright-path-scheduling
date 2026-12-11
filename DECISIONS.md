@@ -196,3 +196,35 @@ erDiagram
 
 - **Rejected:** `DELETE /api/lessons/:lessonId`
 - **Why:** Hard-deleting a booking would silently erase what a tutor was already told after the 16:00 cut-off—recreating the exact failure mode Bright Path is trying to eliminate. All cancellations must go through `POST /api/lessons/:lessonId/cancel` so the booking remains in history, frees its slot cleanly, and surfaces in `post_cutoff_changes`.
+
+
+---
+
+## 4. Reflect
+
+### What I Would Build Next With Another Week
+
+- **Pre-launch access control (Day 1):** Put Cloudflare Access (or a staff PIN) in front of Owner/Desk writes and issue unguessable read-only tokens per tutor before real children's names touch a public URL.
+- **Overnight cancellation intake + active alerts:** Add signed one-click family cancellation links (showing the 4-hour late-fee notice up front) and automated WhatsApp or live `.ics` calendar updates on post-16:00 changes so tutors never drive in even if they forget to check their link.
+- **Recurring weekly schedules ("Copy last week"):** ~200 families take repeating weekly slots; a one-click week copy removes repetitive manual re-entry for Mai and her replacement.
+- **Backfill suggestions & billing ledger:** When a cancellation frees a slot, surface the tutor's next student/waitlist candidate; layer 4-hour fee liability, tutor-sick waivers (`L017`), and half-price exam-pair totals onto the existing `status` and `cancelled_at` fields.
+
+### What I Know Is Weak
+
+- **No authentication on the live URL:** Anyone with the Workers URL can currently view all bookings and call write endpoints—fine for anonymised synthetic seed data, not acceptable for real families without gating.
+- **No versioned schema migrations:** `src/schema.ts` relies on `CREATE TABLE IF NOT EXISTS`; adding billing or auth columns in production requires a `PRAGMA user_version` migration runner inside `blockConcurrencyWhile`.
+- **String-matched student names & static tutor roster:** Matching students by `lower(trim(student))` (because the export has no `student_id`) would falsely flag two different Vietnamese students sharing a full name as a double-booking; tutors also have no CRUD UI/API yet.
+- **Passive post-16:00 visibility & demo clock:** Tutors must remember to open their link before leaving home, `PINNED_NOW` is hard-coded to the export week instead of real wall-clock time, quick-date buttons are fixed to `2026-03-03..10`, and Cancel/No-show still use browser `prompt`/`confirm` dialogs.
+
+### Where My AI Assistant Helped
+
+- **Discussion, debate, and edge-case verification:** Acted as a sounding board to unpack contradictions in the brief (exam pairs vs. 1-to-1, the 4-hour billing window vs. the 16:00 cut-off, tutor-sick exceptions, and keeping internal IDs like `L013`/`T1` in the API instead of the front-desk UI), and programmatically audited all 34 rows of `lessons_export.csv` so no hidden overlap was missed.
+- **Clarifying technical & platform details:** Verified live docs to compare Cloudflare D1, Supabase (7-day free-tier pause), and SQLite-backed Durable Objects (free-tier inclusion + synchronous `transactionSync()`), and clarified unfamiliar Hono / Workers mechanics (`hono/jsx`, `wrangler.jsonc`, static assets).
+- **Rapid code and test generation:** Accelerated scaffolding the TypeScript + Hono + SQLite Durable Object stack, writing the SQL DDL/queries, and generating 13 integration tests running inside the real `workerd` runtime via `@cloudflare/vitest-plugin`.
+- **Fast refactoring after review:** Quickly split inline CSS/JS into `public/` and decomposed the initial 1,100-line `ScheduleDO` into `src/queries.ts`, `src/seed.ts`, and a leaner `src/schedule-do.ts` without breaking tests.
+
+### One AI Suggestion I Threw Away — and Why I Was Right To
+
+- **Suggestion rejected:** Keep the tool **local-only (no deployment)** and ship an **API-only JSON surface** where staff would make updates via API requests while leaving hosting and a front-desk UI for later.
+- **Why rejecting it was right:** Bright Path's owner is non-technical (*"open the laptop and see today. Not scroll. See it"*) and Mai is a receptionist going on leave in 8 weeks—expecting them to run a local dev server, read raw JSON, or send Postman requests is completely impractical and worse than their spreadsheet. Deploying at $0/month on Cloudflare Workers with a thin, jargon-free HTML view over the exact same REST API made the tool genuinely usable by the owner, Mai, and tutors (`/?tutor=T1`) while still running locally in one command (`npm run dev`) for engineering review.
+- **Smaller follow-up pushbacks that also paid off:** Removing a ceremonial `app.delete` 405 handler for an endpoint we explicitly rejected, stripping raw internal IDs (`L013`, `STUDENT_DOUBLE_BOOKED`) out of the front-desk HTML, and moving inline backtick CSS/JS out of `src/view.tsx` into real static files under `public/`.
