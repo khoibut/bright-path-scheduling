@@ -4,6 +4,23 @@ A minimal **Conflict-Safe Daily Schedule & Post-16:00 Change Manager** built for
 
 See [DECISIONS.md](./DECISIONS.md) for the full problem analysis, single-feature prioritisation, data model, DB-vs-code rule split, and API rationale.
 
+## Architecture
+
+```mermaid
+flowchart LR
+  Owner["Owner / Desk (GET /)"] --> Worker["Hono Worker (/api/* & /)"]
+  Tutor["Tutor Phone (GET /?tutor=T1)"] --> Worker
+  CLI["CLI / API (curl, seed.mjs)"] --> Worker
+  Worker --> DO["ScheduleDO (Single-Centre SQLite)"]
+  DO --> Tx{"transactionSync() Rule Checks"}
+  Tx -- "Conflict / Rule Breach" --> Err["400 / 409 Structured Error"]
+  Tx -- "Valid Write" --> DB[("SQLite: tutors, sessions, bookings")]
+  DB --> Cutoff{"now > 16:00 Day-Before?"}
+  Cutoff -- "Yes" --> Log[("Append schedule_changes")]
+  Cutoff -- "No" --> Done["200 / 201 OK"]
+  Log --> Done
+```
+
 ## Pinned Clock
 
 All local runs and tests pin "now" to **`2026-03-05T17:00:00+07:00`** (via `PINNED_NOW` in [wrangler.jsonc](./wrangler.jsonc)) inside the `2026-03-03`–`2026-03-10` export week:

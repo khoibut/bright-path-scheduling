@@ -120,6 +120,50 @@ Four tables inside one SQLite-backed Cloudflare Durable Object (`ScheduleDO`, ro
 4. **`schedule_changes`** — Append-only audit log for post-16:00 cut-off mutations:
    - `change_id` (PK), `lesson_id` (FK -> `bookings`), `affected_date`, `tutor_id` (FK -> `tutors`), `change_type` (`added` | `moved` | `cancelled` | `no_show`), `before_json`, `after_json`, `reason`, `changed_at`.
 
+```mermaid
+erDiagram
+  tutors ||--o{ sessions : teaches
+  tutors ||--o{ schedule_changes : notified_of
+  sessions ||--|{ bookings : holds_1_or_2
+  bookings ||--o{ schedule_changes : records
+
+  tutors {
+    TEXT tutor_id PK
+    TEXT tutor_name
+    TEXT subject
+    TEXT phone
+  }
+  sessions {
+    TEXT session_id PK
+    TEXT date
+    INT start_min
+    INT duration_min
+    TEXT tutor_id FK
+    TEXT room
+    INT is_exam_pair
+    INT is_active
+    INT is_legacy_seed
+  }
+  bookings {
+    TEXT lesson_id PK
+    TEXT session_id FK
+    TEXT student
+    TEXT status
+    TEXT cancelled_at
+    TEXT note
+  }
+  schedule_changes {
+    INT change_id PK
+    TEXT lesson_id FK
+    TEXT affected_date
+    TEXT tutor_id FK
+    TEXT change_type
+    TEXT before_json
+    TEXT after_json
+    TEXT changed_at
+  }
+```
+
 ### Representing a Booking Cancelled or Moved After the Tutor Was Told
 
 - **Never hard-delete rows.**
