@@ -1,0 +1,228 @@
+body {
+  font-family: system-ui, -apple-system, sans-serif;
+  margin: 16px auto;
+  max-width: 1080px;
+  padding: 0 12px;
+  color: #111827;
+  font-size: 14px;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid #e5e7eb;
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+}
+
+h1 {
+  font-size: 18px;
+  margin: 0;
+}
+
+.muted {
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+  align-items: center;
+}
+
+.pill {
+  text-decoration: none;
+  padding: 4px 8px;
+  border: 1px solid #d1d5db;
+  border-radius: 4px;
+  color: #111827;
+  font-size: 12px;
+  background: #fff;
+}
+
+.pill.active {
+  background: #111827;
+  color: #fff;
+  border-color: #111827;
+}
+
+.loads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.chip {
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: #f3f4f6;
+  font-size: 12px;
+}
+
+.chip.over {
+  background: #fee2e2;
+  color: #991b1b;
+  font-weight: 600;
+}
+
+.banner {
+  padding: 8px 10px;
+  border-radius: 6px;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+
+.banner.changes {
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+}
+
+.banner.conflicts {
+  background: #fef2f2;
+  border: 1px solid #ef4444;
+}
+
+.banner.error {
+  background: #fef2f2;
+  border: 1px solid #dc2626;
+  color: #991b1b;
+  display: none;
+}
+
+.banner h2 {
+  font-size: 13px;
+  margin: 0 0 4px 0;
+}
+
+.banner ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 12px;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid #e5e7eb;
+  vertical-align: top;
+}
+
+th {
+  background: #f9fafb;
+  font-size: 12px;
+  text-transform: uppercase;
+  color: #4b5563;
+}
+
+tr.cancelled {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
+.badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.badge.booked {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.badge.cancelled {
+  background: #f3f4f6;
+  color: #4b5563;
+}
+
+.badge.no_show {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.badge.exam {
+  background: #dbeafe;
+  color: #1e40af;
+  margin-left: 4px;
+}
+
+button {
+  cursor: pointer;
+  padding: 2px 6px;
+  font-size: 11px;
+  border: 1px solid #d1d5db;
+  border-radius: 3px;
+  background: #fff;
+  margin-right: 4px;
+}
+
+button:hover {
+  background: #f3f4f6;
+}
+
+form.book {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 8px;
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+}
+
+form.book input,
+form.book select {
+  padding: 4px 6px;
+  font-size: 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 4px;
+}
+
+dialog {
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  padding: 16px;
+  max-width: 360px;
+  width: 90%;
+}
+
+dialog::backdrop {
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.dialog-fields {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.dialog-fields label {
+  display: grid;
+  gap: 3px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dialog-fields input,
+.dialog-fields select {
+  padding: 5px 6px;
+  font-size: 13px;
+  border: 1px solid #d1d5db;
+  border-radius: 4px;
+}
