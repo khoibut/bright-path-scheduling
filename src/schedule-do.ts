@@ -188,59 +188,15 @@ export class ScheduleDO extends DurableObject<Env> {
       this.assertNoStudentOverlap(student, date, startMin!, durationMin);
 
       // 2. Either join an existing matching exam-pair session or allocate a new session
-      let sessionId: string;
-      if (isExamPair) {
-        const existingExam = this.ctx.storage.sql
-          .exec<{ session_id: string }>(
-            `SELECT session_id FROM sessions
-             WHERE date = ? AND start_min = ? AND duration_min = ? AND tutor_id = ? AND room = ?
-               AND is_exam_pair = 1 AND is_active = 1
-             LIMIT 1`,
-            date,
-            startMin!,
-            durationMin,
-            tutorId,
-            room
-          )
-          .toArray()[0];
-
-        if (existingExam) {
-          const activeCount = this.ctx.storage.sql
-            .exec<{ cnt: number }>(
-              "SELECT COUNT(*) AS cnt FROM bookings WHERE session_id = ? AND status != 'cancelled'",
-              existingExam.session_id
-            )
-            .one().cnt;
-          if (activeCount >= rules.MAX_EXAM_PAIR_STUDENTS) {
-            throw new RpcFailError(
-              409,
-              "EXAM_PAIR_FULL",
-              `Exam pair in ${room} at ${rules.formatMinutes(startMin!)} already has ${rules.MAX_EXAM_PAIR_STUDENTS} students.`
-            );
-          }
-          sessionId = existingExam.session_id;
-        } else {
-          sessionId = this.createValidatedSession({
-            date,
-            startMin: startMin!,
-            durationMin,
-            tutorId,
-            room: room as T.RoomId,
-            isExamPair: true,
-            excludeSessionId: null,
-          });
-        }
-      } else {
-        sessionId = this.createValidatedSession({
-          date,
-          startMin: startMin!,
-          durationMin,
-          tutorId,
-          room: room as T.RoomId,
-          isExamPair: false,
-          excludeSessionId: null,
-        });
-      }
+      const sessionId = this.allocateSession({
+        date,
+        startMin: startMin!,
+        durationMin,
+        tutorId,
+        room: room as T.RoomId,
+        isExamPair,
+        excludeSessionId: null,
+      });
 
       const lessonId = this.nextLessonId();
       this.ctx.storage.sql.exec(
@@ -360,60 +316,16 @@ export class ScheduleDO extends DurableObject<Env> {
       const oldSessionWillBeEmpty = activeInOld <= 1;
       const excludeSessionId = oldSessionWillBeEmpty ? oldS.session_id : null;
 
-      let newSessionId: string;
-      if (isExamPair) {
-        const existingExam = this.ctx.storage.sql
-          .exec<{ session_id: string }>(
-            `SELECT session_id FROM sessions
-             WHERE date = ? AND start_min = ? AND duration_min = ? AND tutor_id = ? AND room = ?
-               AND is_exam_pair = 1 AND is_active = 1 AND session_id != ?
-             LIMIT 1`,
-            date,
-            startMin!,
-            durationMin,
-            tutorId,
-            room,
-            oldS.session_id
-          )
-          .toArray()[0];
-
-        if (existingExam) {
-          const cnt = this.ctx.storage.sql
-            .exec<{ cnt: number }>(
-              "SELECT COUNT(*) AS cnt FROM bookings WHERE session_id = ? AND status != 'cancelled'",
-              existingExam.session_id
-            )
-            .one().cnt;
-          if (cnt >= rules.MAX_EXAM_PAIR_STUDENTS) {
-            throw new RpcFailError(
-              409,
-              "EXAM_PAIR_FULL",
-              `Exam pair in ${room} at ${rules.formatMinutes(startMin!)} already has ${rules.MAX_EXAM_PAIR_STUDENTS} students.`
-            );
-          }
-          newSessionId = existingExam.session_id;
-        } else {
-          newSessionId = this.createValidatedSession({
-            date,
-            startMin: startMin!,
-            durationMin,
-            tutorId,
-            room: room as T.RoomId,
-            isExamPair: true,
-            excludeSessionId,
-          });
-        }
-      } else {
-        newSessionId = this.createValidatedSession({
-          date,
-          startMin: startMin!,
-          durationMin,
-          tutorId,
-          room: room as T.RoomId,
-          isExamPair: false,
-          excludeSessionId,
-        });
-      }
+      const newSessionId = this.allocateSession({
+        date,
+        startMin: startMin!,
+        durationMin,
+        tutorId,
+        room: room as T.RoomId,
+        isExamPair,
+        excludeSessionId,
+        excludeExamMatchSessionId: oldS.session_id,
+      });
 
       this.ctx.storage.sql.exec(
         `UPDATE bookings SET session_id = ?, note = ?, updated_at = ? WHERE lesson_id = ?`,
@@ -817,6 +729,74 @@ export class ScheduleDO extends DurableObject<Env> {
         );
       }
     }
+  }
+
+  private allocateSession(params: {
+    date: string;
+    startMin: number;
+    durationMin: number;
+    tutorId: string;
+    room: T.RoomId;
+    isExamPair: boolean;
+    excludeSessionId: string | null;
+    excludeExamMatchSessionId?: string | null;
+  }): string {
+    const {
+      date,
+      startMin,
+      durationMin,
+      tutorId,
+      room,
+      isExamPair,
+      excludeSessionId,
+      excludeExamMatchSessionId = null,
+    } = params;
+
+    if (isExamPair) {
+      const existingExam = this.ctx.storage.sql
+        .exec<{ session_id: string }>(
+          `SELECT session_id FROM sessions
+           WHERE date = ? AND start_min = ? AND duration_min = ? AND tutor_id = ? AND room = ?
+             AND is_exam_pair = 1 AND is_active = 1
+             AND (? IS NULL OR session_id != ?)
+           LIMIT 1`,
+          date,
+          startMin,
+          durationMin,
+          tutorId,
+          room,
+          excludeExamMatchSessionId,
+          excludeExamMatchSessionId
+        )
+        .toArray()[0];
+
+      if (existingExam) {
+        const activeCount = this.ctx.storage.sql
+          .exec<{ cnt: number }>(
+            "SELECT COUNT(*) AS cnt FROM bookings WHERE session_id = ? AND status != 'cancelled'",
+            existingExam.session_id
+          )
+          .one().cnt;
+        if (activeCount >= rules.MAX_EXAM_PAIR_STUDENTS) {
+          throw new RpcFailError(
+            409,
+            "EXAM_PAIR_FULL",
+            `Exam pair in ${room} at ${rules.formatMinutes(startMin)} already has ${rules.MAX_EXAM_PAIR_STUDENTS} students.`
+          );
+        }
+        return existingExam.session_id;
+      }
+    }
+
+    return this.createValidatedSession({
+      date,
+      startMin,
+      durationMin,
+      tutorId,
+      room,
+      isExamPair,
+      excludeSessionId,
+    });
   }
 
   private createValidatedSession(params: {
