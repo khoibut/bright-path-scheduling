@@ -357,4 +357,55 @@ describe("Bright Path scheduling API & Durable Object", () => {
     expect(cancelAfterRes.status).toBe(409);
     expect(((await cancelAfterRes.json()) as { code: string }).code).toBe("INVALID_STATUS_TRANSITION");
   });
+
+  it("keeps an exam-pair session active until all students cancel, then frees the slot", async () => {
+    // L009 and L010 share 2026-03-04 11:00 (90m) T1 R1 as an exam pair
+    const cancelFirst = await exports.default.fetch("http://example.com/api/lessons/L009/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: "one student sick" }),
+    });
+    expect(cancelFirst.status).toBe(200);
+    expect(((await cancelFirst.json()) as { session_freed: boolean }).session_freed).toBe(false);
+
+    // Room R1 is still held for L010, so a regular 1-to-1 booking is rejected
+    const blocked = await exports.default.fetch("http://example.com/api/lessons", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        date: "2026-03-04",
+        start_time: "11:00",
+        duration_min: 60,
+        student: "Do Van Kien",
+        tutor_id: "T2",
+        room: "R1",
+      }),
+    });
+    expect(blocked.status).toBe(409);
+    expect(((await blocked.json()) as { code: string }).code).toBe("ROOM_CONFLICT");
+
+    // Cancelling the second student frees the session
+    const cancelSecond = await exports.default.fetch("http://example.com/api/lessons/L010/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: "second student also cancelled" }),
+    });
+    expect(cancelSecond.status).toBe(200);
+    expect(((await cancelSecond.json()) as { session_freed: boolean }).session_freed).toBe(true);
+
+    // Slot is now free for a new 1-to-1 booking
+    const rebooked = await exports.default.fetch("http://example.com/api/lessons", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        date: "2026-03-04",
+        start_time: "11:00",
+        duration_min: 60,
+        student: "Do Van Kien",
+        tutor_id: "T1",
+        room: "R1",
+      }),
+    });
+    expect(rebooked.status).toBe(201);
+  });
 });
